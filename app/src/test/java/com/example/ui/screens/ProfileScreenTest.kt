@@ -5,9 +5,10 @@ import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
-import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextReplacement
 import com.example.ui.theme.MessExpenseTheme
 import com.example.update.AppUpdateReleaseInfo
@@ -77,36 +78,36 @@ class ProfileScreenTest {
     }
 
     // 1. View enlarged photo & close
-    composeRule.onNodeWithTag("profile_view_photo_button").performClick()
+    composeRule.onNodeWithTag("profile_view_photo_button").performScrollTo().performClick()
     composeRule.onNodeWithTag("profile_photo_preview_image").fetchSemanticsNode()
     composeRule.onNodeWithTag("profile_photo_preview_close").performClick()
     composeRule.onAllNodesWithTag("profile_photo_preview_image").assertCountEquals(0)
 
     // 2. Change & remove photo
-    composeRule.onNodeWithTag("profile_change_photo_button").performClick()
+    composeRule.onNodeWithTag("profile_change_photo_button").performScrollTo().performClick()
     assertEquals(1, pickPhotoCalls)
-    composeRule.onNodeWithTag("profile_remove_photo_button").performClick()
+    composeRule.onNodeWithTag("profile_remove_photo_button").performScrollTo().performClick()
     assertEquals(1, removePhotoCalls)
 
     // 3. Name saved state -> edit -> save
-    composeRule.onNodeWithTag("profile_name_saved_badge").fetchSemanticsNode()
-    composeRule.onNodeWithTag("profile_save_name_button").assertIsNotEnabled()
-    composeRule.onNodeWithTag("profile_name_field").performTextReplacement("Rajibul Updated")
-    composeRule.onNodeWithTag("profile_save_name_button").assertIsEnabled().performClick()
+    composeRule.onNodeWithTag("profile_name_saved_badge").performScrollTo().fetchSemanticsNode()
+    composeRule.onNodeWithTag("profile_save_name_button").performScrollTo().assertIsNotEnabled()
+    composeRule.onNodeWithTag("profile_name_field").performScrollTo().performTextReplacement("Rajibul Updated")
+    composeRule.onNodeWithTag("profile_save_name_button").performScrollTo().assertIsEnabled().performClick()
     assertEquals("Rajibul Updated", savedName)
 
     // 4. Sign in Gmail
-    composeRule.onNodeWithText("rajibul@gmail.com").fetchSemanticsNode()
-    composeRule.onNodeWithTag("profile_google_signin_button").performClick()
+    composeRule.onAllNodesWithText("rajibul@gmail.com").assertCountEquals(2)
+    composeRule.onNodeWithTag("profile_google_signin_button").performScrollTo().performClick()
     assertEquals(1, googleSignInCalls)
 
     // 5. Update flow
-    composeRule.onNodeWithTag("profile_download_update_button").performClick()
+    composeRule.onNodeWithTag("profile_download_update_button").performScrollTo().performClick()
     assertEquals("v1.4.17", downloadReleaseCalled?.tagName)
     assertEquals(0, checkUpdateCalls)
 
     // 6. Sign out
-    composeRule.onNodeWithTag("profile_sign_out_button").performClick()
+    composeRule.onNodeWithTag("profile_sign_out_button").performScrollTo().performClick()
     assertEquals(1, signOutCalls)
     assertTrue(pickPhotoCalls > 0)
   }
