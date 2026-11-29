@@ -204,8 +204,9 @@ fun LiquidGlassSurfaceCard(
     tonalElevation = if (emphasized) 2.dp else elevation.coerceAtMost(2.dp),
     shadowElevation = if (emphasized) 2.dp else 0.dp,
     border = BorderStroke(1.dp, borderColor),
-    content = content,
-  )
+  ) {
+    Box(content = content)
+  }
 }
 
 /** Simple tonal Material 3 badge pill. */

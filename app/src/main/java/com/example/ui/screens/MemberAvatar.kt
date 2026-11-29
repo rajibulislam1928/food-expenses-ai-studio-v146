@@ -146,7 +146,7 @@ internal fun MemberAvatar(
           .size(size)
           .clip(CircleShape)
           .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f))
-          .border(1.dp, rimBrush, CircleShape)
+          .border(1.dp, rimColor, CircleShape)
           .semantics { contentDescription = "$label profile" },
       contentAlignment = Alignment.Center,
     ) {
