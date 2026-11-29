@@ -429,6 +429,7 @@ service cloud.firestore {
                             (!('isRemoved' in incoming()) || !incoming().isRemoved || (!incoming().isActive && incoming().linkedUid == '' &&
                               matchesGroupMembers(groupId, incoming().memberUids)))) ||
                            (request.auth.uid == existing().linkedUid &&
+                            (!('isRemoved' in existing()) || !existing().isRemoved) &&
                             incoming().linkedUid == existing().linkedUid &&
                             incoming().diff(existing()).affectedKeys().hasOnly(['name', 'avatarBase64', 'updatedAt']))
                          );

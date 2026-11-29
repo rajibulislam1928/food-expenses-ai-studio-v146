@@ -611,6 +611,58 @@ class MessRepositoryRuleTest : FirestoreEmulatorTestBase() {
     assertEquals(aliceUid, firestore.collection("messGroups").document(groupId).get(Source.SERVER).await().getString("ownerUid"))
   }
 
+  @Test
+  fun updateMyProfileName_regularMemberCanRenameSelfIndependently_andCannotRenameOther() = runBlocking {
+    val suffix = UUID.randomUUID().toString().take(8)
+    val aliceUid = signInTestUser("rename_mgr_$suffix@test.com")
+    val aliceRepo = MessRepository(firestore, auth)
+    aliceRepo.ensureUserProfile("Alice", "alice_$suffix@test.com").getOrThrow()
+
+    val groupId = withTimeout(DEFAULT_TIMEOUT_MS) {
+      aliceRepo.createMessGroup(
+        name = "Rename Mess $suffix",
+        currencySymbol = "৳",
+        cycleMode = CycleMode.MONTHLY,
+        creatorMemberName = "Alice",
+      ).getOrThrow()
+    }
+    val group = firestore.collection("messGroups").document(groupId).get(Source.SERVER).await()
+      .toObject(MessGroup::class.java)!!
+
+    val bobUid = signInTestUser("rename_bob_$suffix@test.com")
+    val bobRepo = MessRepository(firestore, auth)
+    bobRepo.ensureUserProfile("Bob", "bob_$suffix@test.com").getOrThrow()
+    withTimeout(DEFAULT_TIMEOUT_MS) {
+      bobRepo.joinMessGroupByInviteCode(group.inviteCode, "Bob").getOrThrow()
+    }
+
+    val membersCol = firestore.collection("messGroups").document(groupId).collection("members")
+    val allMembers = membersCol.whereArrayContains("memberUids", bobUid)
+      .get(Source.SERVER).await().toObjects(MessMember::class.java)
+    val bobMember = allMembers.first { it.linkedUid == bobUid }
+    val aliceMember = allMembers.first { it.linkedUid == aliceUid }
+
+    // Regular member renames themselves independently without PERMISSION_DENIED
+    withTimeout(DEFAULT_TIMEOUT_MS) {
+      bobRepo.updateMyProfileName(groupId, bobMember, "Bob Self Renamed").getOrThrow()
+    }
+
+    val updatedBobMember = membersCol.document(bobMember.id).get(Source.SERVER).await()
+    assertEquals("Bob Self Renamed", updatedBobMember.getString("name"))
+    val updatedBobProfile = firestore.collection("users").document(bobUid).get(Source.SERVER).await()
+    assertEquals("Bob Self Renamed", updatedBobProfile.getString("displayName"))
+
+    // Regular member still cannot rename another member directly in Firestore
+    val hijackAttempt = runCatching {
+      membersCol.document(aliceMember.id)
+        .update(mapOf("name" to "Hijacked Alice", "updatedAt" to com.google.firebase.firestore.FieldValue.serverTimestamp()))
+        .await()
+    }
+    assertTrue("Member must not rename another member", hijackAttempt.isFailure)
+    val hijackFirestoreEx = hijackAttempt.exceptionOrNull()?.unwrapFirestoreException()
+    assertEquals(FirebaseFirestoreException.Code.PERMISSION_DENIED, hijackFirestoreEx?.code)
+  }
+
   private companion object {
     const val DEFAULT_TIMEOUT_MS = 6000L
     const val FLOW_TIMEOUT_MS = 4000L
