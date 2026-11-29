@@ -38,7 +38,6 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import com.example.ui.theme.LiquidGlassCard
-import com.example.ui.theme.glassSpecularBorderBrush
 
 internal fun decodeAvatarImageBitmap(photoBase64: String): ImageBitmap? =
   photoBase64
@@ -108,7 +107,7 @@ internal fun MemberAvatar(
   val bitmap = remember(photoBase64) { decodeAvatarImageBitmap(photoBase64) }
   val label = name.ifBlank { "Member" }
   var showPhoto by remember { mutableStateOf(false) }
-  val rimBrush = glassSpecularBorderBrush()
+  val rimColor = MaterialTheme.colorScheme.outlineVariant
 
   if (bitmap != null) {
     val tapModifier =
@@ -130,7 +129,7 @@ internal fun MemberAvatar(
         modifier
           .size(size)
           .clip(CircleShape)
-          .border(1.2.dp, rimBrush, CircleShape)
+          .border(1.dp, rimColor, CircleShape)
           .then(tapModifier),
     )
     if (showPhoto) {

@@ -32,7 +32,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -73,6 +72,7 @@ import com.example.domain.BulkBazaarItem
 import com.example.domain.BulkBazaarRowDraft
 import com.example.domain.BulkBazaarValidator
 import com.example.domain.MessCalculator
+import com.example.ui.theme.LiquidGlassToggleChip
 import com.example.ui.theme.TabularNumberStyle
 import java.time.LocalDate
 
@@ -247,7 +247,7 @@ fun BulkBazaarDialog(
                   Text("Paid From / By", style = MaterialTheme.typography.labelLarge)
                   LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     item {
-                      FilterChip(
+                      LiquidGlassToggleChip(
                         selected = paidById == MessTransaction.POOL_PAYER_ID,
                         onClick = { paidById = MessTransaction.POOL_PAYER_ID },
                         label = { Text("Mess Pool") },
@@ -255,7 +255,7 @@ fun BulkBazaarDialog(
                       )
                     }
                     items(members, key = { it.id }) { member ->
-                      FilterChip(
+                      LiquidGlassToggleChip(
                         selected = paidById == member.id,
                         onClick = { paidById = member.id },
                         label = { Text(member.name) },

@@ -37,14 +37,12 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
@@ -71,6 +69,8 @@ import com.example.data.model.MessMember
 import com.example.data.preferences.NotificationPrefsSnapshot
 import com.example.domain.MessCalculator
 import com.example.notifications.MessNotificationHelper
+import com.example.ui.theme.LiquidGlassSwitch
+import com.example.ui.theme.LiquidGlassToggleChip
 import java.text.SimpleDateFormat
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
@@ -264,7 +264,7 @@ fun MessActivitySheet(
                 )
               }
             }
-            Switch(
+            LiquidGlassSwitch(
               checked = prefs.backgroundEnabled,
               onCheckedChange = { enabled ->
                 onToggleBackgroundAlerts(enabled)
@@ -280,7 +280,7 @@ fun MessActivitySheet(
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
               item {
-                FilterChip(
+                LiquidGlassToggleChip(
                   selected = prefs.notifyOnMeals,
                   onClick = { onToggleMealAlerts(!prefs.notifyOnMeals) },
                   label = { Text("Meal Updates") },
@@ -288,7 +288,7 @@ fun MessActivitySheet(
                 )
               }
               item {
-                FilterChip(
+                LiquidGlassToggleChip(
                   selected = prefs.notifyOnExpenses,
                   onClick = { onToggleExpenseAlerts(!prefs.notifyOnExpenses) },
                   label = { Text("Expense Updates") },
@@ -296,7 +296,7 @@ fun MessActivitySheet(
                 )
               }
               item {
-                FilterChip(
+                LiquidGlassToggleChip(
                   selected = prefs.includeSelfChanges,
                   onClick = { onToggleIncludeSelf(!prefs.includeSelfChanges) },
                   label = { Text("My Own Edits") },
@@ -328,7 +328,7 @@ fun MessActivitySheet(
 
       LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         item {
-          FilterChip(
+          LiquidGlassToggleChip(
             selected = selectedCategory == null,
             onClick = { selectedCategory = null },
             label = { Text("All (${logs.size})") },
@@ -337,7 +337,7 @@ fun MessActivitySheet(
         }
         items(ActivityCategory.entries) { category ->
           val count = logs.count { it.category == category.name }
-          FilterChip(
+          LiquidGlassToggleChip(
             selected = selectedCategory == category,
             onClick = { selectedCategory = category },
             label = { Text("${category.label} ($count)") },

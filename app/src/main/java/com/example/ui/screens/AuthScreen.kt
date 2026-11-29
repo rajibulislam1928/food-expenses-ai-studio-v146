@@ -82,7 +82,6 @@ import com.example.ui.theme.GlassDivider
 import com.example.ui.theme.LiquidGlassBackdrop
 import com.example.ui.theme.LiquidGlassCard
 import com.example.ui.theme.LiquidGlassPill
-import com.example.ui.theme.glassSpecularBorderBrush
 import com.google.firebase.Firebase
 import com.google.firebase.FirebaseNetworkException
 import com.google.firebase.FirebaseTooManyRequestsException
@@ -315,7 +314,7 @@ fun AuthScreen(
                     .size(26.dp)
                     .clip(CircleShape)
                     .background(Color.White)
-                    .border(1.dp, glassSpecularBorderBrush(), CircleShape),
+                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape),
                 contentAlignment = Alignment.Center,
               ) {
                 Text(
@@ -693,7 +692,7 @@ private fun FeatureRow(
           .size(38.dp)
           .clip(CircleShape)
           .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f))
-          .border(1.dp, glassSpecularBorderBrush(), CircleShape),
+          .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f), CircleShape),
       contentAlignment = Alignment.Center,
     ) {
       Icon(

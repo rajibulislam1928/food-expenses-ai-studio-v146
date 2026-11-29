@@ -737,14 +737,15 @@ class MessRepository(
           )
           .await()
       } else {
-        userDocRef
-          .update(
-            mapOf(
-              "displayName" to cleanName,
-              "updatedAt" to FieldValue.serverTimestamp(),
-            )
+        val updates =
+          mutableMapOf<String, Any>(
+            "displayName" to cleanName,
+            "updatedAt" to FieldValue.serverTimestamp(),
           )
-          .await()
+        if (existing.getString("email") == null) {
+          updates["email"] = (auth.currentUser?.email ?: "").take(120)
+        }
+        userDocRef.update(updates).await()
       }
     } catch (e: CancellationException) {
       throw e
@@ -752,6 +753,15 @@ class MessRepository(
       handleFirestoreError(e, OperationType.WRITE, userDocRef.path)
       throw e
     }
+
+    runCatching {
+      val currentUser = auth.currentUser
+      if (currentUser != null && currentUser.uid == uid) {
+        currentUser
+          .updateProfile(userProfileChangeRequest { displayName = cleanName })
+          .await()
+      }
+    }.onFailure { if (it is CancellationException) throw it }
 
     if (!groupId.isNullOrBlank() && member != null && !member.isRemoved && member.linkedUid == uid) {
       val memberRef = db.collection("messGroups").document(groupId).collection("members").document(member.id)
@@ -768,18 +778,16 @@ class MessRepository(
         throw e
       } catch (e: Exception) {
         handleFirestoreError(e, OperationType.UPDATE, memberRef.path)
+        val firestoreErr = e as? com.google.firebase.firestore.FirebaseFirestoreException
+        if (firestoreErr?.code == com.google.firebase.firestore.FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+          throw IllegalStateException(
+            "Group member rename was denied by Firestore rules. Deploy the latest firestore.rules to Firebase, or ask your mess manager to rename you in Ledger.",
+            e,
+          )
+        }
         throw e
       }
     }
-
-    runCatching {
-      val currentUser = auth.currentUser
-      if (currentUser != null && currentUser.uid == uid) {
-        currentUser
-          .updateProfile(userProfileChangeRequest { displayName = cleanName })
-          .await()
-      }
-    }.onFailure { if (it is CancellationException) throw it }
   }
 
   suspend fun updateMyMemberPhoto(

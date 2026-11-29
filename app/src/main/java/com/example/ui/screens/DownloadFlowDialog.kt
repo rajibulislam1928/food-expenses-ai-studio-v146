@@ -29,7 +29,6 @@ import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.Button
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -62,6 +61,7 @@ import com.example.data.export.ReportDownloader
 import com.example.data.export.ReportFormat
 import com.example.ui.DownloadUiState
 import com.example.ui.MessDashboardData
+import com.example.ui.theme.LiquidGlassToggleChip
 import com.example.ui.theme.TabularNumberStyle
 import java.time.YearMonth
 import java.time.format.DateTimeFormatter
@@ -218,14 +218,14 @@ fun DownloadFlowDialog(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
               )
               Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(
+                LiquidGlassToggleChip(
                   selected = selectedScope == ExportScope.CURRENT_MONTH,
                   onClick = { selectedScope = ExportScope.CURRENT_MONTH },
                   label = { Text("Month ($currentMonthLabel)") },
                   modifier = Modifier.testTag("download_scope_current_month"),
                 )
                 if (data.activeCycle != null) {
-                  FilterChip(
+                  LiquidGlassToggleChip(
                     selected = selectedScope == ExportScope.ACTIVE_CYCLE,
                     onClick = { selectedScope = ExportScope.ACTIVE_CYCLE },
                     label = { Text("Cycle (${data.activeCycle.label})") },
@@ -243,7 +243,7 @@ fun DownloadFlowDialog(
               )
               Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 ReportFormat.entries.forEach { format ->
-                  FilterChip(
+                  LiquidGlassToggleChip(
                     selected = selectedFormat == format,
                     onClick = { selectedFormat = format },
                     label = { Text(format.label) },

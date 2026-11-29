@@ -41,7 +41,6 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -76,6 +75,7 @@ import com.example.domain.MessCalculator
 import com.example.ui.MessDashboardData
 import com.example.ui.TxFilter
 import com.example.ui.theme.LiquidGlassSurfaceCard
+import com.example.ui.theme.LiquidGlassToggleChip
 import com.example.ui.theme.NegativeCrimson
 import com.example.ui.theme.NegativeCrimsonDark
 import com.example.ui.theme.PositiveEmerald
@@ -142,7 +142,7 @@ fun ExpensesScreen(
     item {
       LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         items(TxFilter.entries) { filter ->
-          FilterChip(
+          LiquidGlassToggleChip(
             selected = selectedFilter == filter,
             onClick = { onSelectFilter(filter) },
             label = { Text(filter.label) },
@@ -484,7 +484,7 @@ fun AddTransactionSheet(
             TransactionType.DEPOSIT,
           )
         ) { type ->
-          FilterChip(
+          LiquidGlassToggleChip(
             selected = selectedType == type,
             onClick = { selectedType = type },
             label = { Text(type.label) },
@@ -510,7 +510,7 @@ fun AddTransactionSheet(
 
       LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         items(presets) { preset ->
-          FilterChip(
+          LiquidGlassToggleChip(
             selected = title == preset,
             onClick = { title = preset },
             label = { Text(preset) },
@@ -561,7 +561,7 @@ fun AddTransactionSheet(
       LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         if (selectedType != TransactionType.DEPOSIT) {
           item {
-            FilterChip(
+            LiquidGlassToggleChip(
               selected = paidById == MessTransaction.POOL_PAYER_ID,
               onClick = { paidById = MessTransaction.POOL_PAYER_ID },
               label = { Text("Mess Pool") },
@@ -569,7 +569,7 @@ fun AddTransactionSheet(
           }
         }
         items(members, key = { it.id }) { member ->
-          FilterChip(
+          LiquidGlassToggleChip(
             selected = paidById == member.id,
             onClick = { paidById = member.id },
             label = { Text(member.name) },

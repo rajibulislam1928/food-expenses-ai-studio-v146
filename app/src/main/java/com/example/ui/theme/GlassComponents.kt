@@ -1,11 +1,14 @@
 package com.example.ui.theme
 
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -15,38 +18,49 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
-import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 
 @Composable
 fun isLiquidGlassDarkTheme(): Boolean =
@@ -60,21 +74,21 @@ fun glassFillBrush(
 ): Brush {
   val topAlpha =
     when {
-      isDark && emphasized -> 0.86f
+      isDark && emphasized -> 0.88f
       isDark -> 0.72f
-      emphasized -> 0.88f
-      else -> 0.76f
+      emphasized -> 0.90f
+      else -> 0.78f
     }
   val bottomAlpha =
     when {
-      isDark && emphasized -> 0.74f
+      isDark && emphasized -> 0.76f
       isDark -> 0.58f
-      emphasized -> 0.72f
-      else -> 0.58f
+      emphasized -> 0.74f
+      else -> 0.60f
     }
   val topColor =
     if (tint != null) {
-      tint.copy(alpha = if (isDark) 0.22f else 0.16f)
+      tint.copy(alpha = if (isDark) 0.34f else 0.24f)
     } else if (isDark) {
       IceGlassFillTopDark.copy(alpha = topAlpha)
     } else {
@@ -82,7 +96,7 @@ fun glassFillBrush(
     }
   val bottomColor =
     if (tint != null) {
-      (if (isDark) IceGlassFillBottomDark else IceGlassFillBottomLight).copy(alpha = bottomAlpha)
+      tint.copy(alpha = if (isDark) 0.18f else 0.12f)
     } else if (isDark) {
       IceGlassFillBottomDark.copy(alpha = bottomAlpha)
     } else {
@@ -97,190 +111,116 @@ fun glassSpecularBorderBrush(
   accentTint: Color? = null,
 ): Brush {
   val highlight =
-    accentTint?.copy(alpha = if (isDark) 0.42f else 0.45f)
-      ?: if (isDark) Color.White.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.92f)
+    accentTint?.copy(alpha = if (isDark) 0.58f else 0.55f)
+      ?: if (isDark) Color.White.copy(alpha = 0.28f) else Color.White.copy(alpha = 0.95f)
   val mid =
-    if (isDark) Color(0xFF94A3B8).copy(alpha = 0.14f) else Color(0xFFB7C9DC).copy(alpha = 0.55f)
+    if (isDark) Color(0xFF94A3B8).copy(alpha = 0.20f) else Color(0xFFB0C4DA).copy(alpha = 0.60f)
   val edge =
-    if (isDark) Color.Black.copy(alpha = 0.28f) else Color(0xFFA2B8CF).copy(alpha = 0.45f)
+    if (isDark) Color.Black.copy(alpha = 0.32f) else Color(0xFF94A3B8).copy(alpha = 0.42f)
   return Brush.linearGradient(colors = listOf(highlight, mid, edge))
 }
 
-/** Ambient multi-layered glacier frost canvas that gives Liquid Glass surfaces real depth. */
+/** Simple solid Material 3 screen background. */
 @Composable
 fun LiquidGlassBackdrop(
   modifier: Modifier = Modifier,
   content: @Composable BoxScope.() -> Unit,
 ) {
-  val isDark = isLiquidGlassDarkTheme()
-  val bgColors =
-    if (isDark) {
-      listOf(IceBackdropTopDark, IceBackdropMidDark, IceBackdropBottomDark)
-    } else {
-      listOf(IceBackdropTopLight, IceBackdropMidLight, IceBackdropBottomLight)
-    }
-
-  Box(modifier = modifier.background(Brush.verticalGradient(bgColors))) {
-    Canvas(modifier = Modifier.fillMaxSize()) {
-      val topLeftRadius = size.maxDimension * 0.62f
-      drawCircle(
-        brush =
-          Brush.radialGradient(
-            colors =
-              listOf(
-                if (isDark) IceGlowPrimaryDark.copy(alpha = 0.14f) else IceGlowPrimaryLight.copy(alpha = 0.46f),
-                Color.Transparent,
-              ),
-            center = Offset(size.width * 0.14f, size.height * 0.08f),
-            radius = topLeftRadius,
-          ),
-        radius = topLeftRadius,
-        center = Offset(size.width * 0.14f, size.height * 0.08f),
-      )
-
-      val midRightRadius = size.maxDimension * 0.54f
-      drawCircle(
-        brush =
-          Brush.radialGradient(
-            colors =
-              listOf(
-                if (isDark) IceGlowSecondaryDark.copy(alpha = 0.11f) else Color.White.copy(alpha = 0.65f),
-                Color.Transparent,
-              ),
-            center = Offset(size.width * 0.92f, size.height * 0.34f),
-            radius = midRightRadius,
-          ),
-        radius = midRightRadius,
-        center = Offset(size.width * 0.92f, size.height * 0.34f),
-      )
-
-      val bottomRadius = size.maxDimension * 0.60f
-      drawCircle(
-        brush =
-          Brush.radialGradient(
-            colors =
-              listOf(
-                if (isDark) IceGlowPrimaryDark.copy(alpha = 0.10f) else IceGlowSecondaryLight.copy(alpha = 0.55f),
-                Color.Transparent,
-              ),
-            center = Offset(size.width * 0.45f, size.height * 0.92f),
-            radius = bottomRadius,
-          ),
-        radius = bottomRadius,
-        center = Offset(size.width * 0.45f, size.height * 0.92f),
-      )
-    }
-    content()
-  }
+  Box(
+    modifier = modifier.background(MaterialTheme.colorScheme.background),
+    content = content,
+  )
 }
 
+/** Simple solid Material 3 card container. */
 @Composable
 fun LiquidGlassCard(
   modifier: Modifier = Modifier,
-  cornerRadius: Dp = 24.dp,
+  cornerRadius: Dp = 18.dp,
   contentPadding: PaddingValues = PaddingValues(16.dp),
   tint: Color? = null,
   emphasized: Boolean = false,
-  elevation: Dp = 10.dp,
+  elevation: Dp = 1.dp,
   content: @Composable ColumnScope.() -> Unit,
 ) {
-  val isDark = isLiquidGlassDarkTheme()
   val shape = RoundedCornerShape(cornerRadius)
-  val borderBrush = glassSpecularBorderBrush(isDark = isDark, accentTint = tint)
-  val fillBrush = glassFillBrush(isDark = isDark, tint = tint, emphasized = emphasized)
-  val sheenColor = if (isDark) Color.White.copy(alpha = 0.08f) else Color.White.copy(alpha = 0.50f)
+  val containerColor =
+    if (tint != null) {
+      tint.copy(alpha = 0.08f)
+    } else if (emphasized) {
+      MaterialTheme.colorScheme.surface
+    } else {
+      MaterialTheme.colorScheme.surface
+    }
+  val borderColor =
+    if (tint != null) {
+      tint.copy(alpha = 0.28f)
+    } else {
+      MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)
+    }
 
   Surface(
-    modifier =
-      modifier
-        .shadow(
-          elevation = elevation,
-          shape = shape,
-          ambientColor = if (isDark) Color.Black.copy(alpha = 0.55f) else Color(0xFF0F172A).copy(alpha = 0.14f),
-          spotColor = if (isDark) Color.Black.copy(alpha = 0.55f) else Color(0xFF0F172A).copy(alpha = 0.12f),
-        )
-        .clip(shape)
-        .border(width = 1.dp, brush = borderBrush, shape = shape),
+    modifier = modifier,
     shape = shape,
-    color = Color.Transparent,
+    color = containerColor,
+    tonalElevation = if (emphasized) 2.dp else elevation.coerceAtMost(2.dp),
+    shadowElevation = if (emphasized) 2.dp else 0.dp,
+    border = BorderStroke(1.dp, borderColor),
   ) {
     Column(
-      modifier =
-        Modifier
-          .background(fillBrush)
-          .drawBehind {
-            drawRect(
-              brush =
-                Brush.verticalGradient(
-                  colors = listOf(sheenColor, Color.Transparent),
-                  endY = size.height * 0.42f,
-                )
-            )
-          }
-          .padding(contentPadding),
+      modifier = Modifier.padding(contentPadding),
       content = content,
     )
   }
 }
 
+/** Simple solid Material 3 surface card. */
 @Composable
 fun LiquidGlassSurfaceCard(
   modifier: Modifier = Modifier,
-  shape: Shape = RoundedCornerShape(22.dp),
+  shape: Shape = RoundedCornerShape(18.dp),
   tint: Color? = null,
   emphasized: Boolean = false,
-  elevation: Dp = 8.dp,
+  elevation: Dp = 1.dp,
   content: @Composable BoxScope.() -> Unit,
 ) {
-  val isDark = isLiquidGlassDarkTheme()
-  val borderBrush = glassSpecularBorderBrush(isDark = isDark, accentTint = tint)
-  val fillBrush = glassFillBrush(isDark = isDark, tint = tint, emphasized = emphasized)
-  val sheenColor = if (isDark) Color.White.copy(alpha = 0.08f) else Color.White.copy(alpha = 0.48f)
+  val containerColor =
+    if (tint != null) {
+      tint.copy(alpha = 0.08f)
+    } else {
+      MaterialTheme.colorScheme.surface
+    }
+  val borderColor =
+    if (tint != null) {
+      tint.copy(alpha = 0.28f)
+    } else {
+      MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)
+    }
 
   Surface(
-    modifier =
-      modifier
-        .shadow(
-          elevation = elevation,
-          shape = shape,
-          ambientColor = if (isDark) Color.Black.copy(alpha = 0.50f) else Color(0xFF0F172A).copy(alpha = 0.12f),
-          spotColor = if (isDark) Color.Black.copy(alpha = 0.50f) else Color(0xFF0F172A).copy(alpha = 0.10f),
-        )
-        .clip(shape)
-        .border(width = 1.dp, brush = borderBrush, shape = shape),
+    modifier = modifier,
     shape = shape,
-    color = Color.Transparent,
-  ) {
-    Box(
-      modifier =
-        Modifier
-          .background(fillBrush)
-          .drawBehind {
-            drawRect(
-              brush =
-                Brush.verticalGradient(
-                  colors = listOf(sheenColor, Color.Transparent),
-                  endY = size.height * 0.38f,
-                )
-            )
-          },
-      content = content,
-    )
-  }
+    color = containerColor,
+    tonalElevation = if (emphasized) 2.dp else elevation.coerceAtMost(2.dp),
+    shadowElevation = if (emphasized) 2.dp else 0.dp,
+    border = BorderStroke(1.dp, borderColor),
+    content = content,
+  )
 }
 
+/** Simple tonal Material 3 badge pill. */
 @Composable
 fun LiquidGlassPill(
   modifier: Modifier = Modifier,
   onClick: (() -> Unit)? = null,
   tint: Color? = null,
   shape: Shape = RoundedCornerShape(50),
-  contentPadding: PaddingValues = PaddingValues(horizontal = 12.dp, vertical = 7.dp),
+  contentPadding: PaddingValues = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
   content: @Composable RowScope.() -> Unit,
 ) {
-  val isDark = isLiquidGlassDarkTheme()
-  val borderBrush = glassSpecularBorderBrush(isDark = isDark, accentTint = tint)
-  val fillBrush = glassFillBrush(isDark = isDark, tint = tint, emphasized = false)
+  val accent = tint ?: MaterialTheme.colorScheme.primary
+  val containerColor = accent.copy(alpha = 0.12f)
+  val borderColor = accent.copy(alpha = 0.25f)
 
   val clickableModifier =
     if (onClick != null) {
@@ -294,8 +234,8 @@ fun LiquidGlassPill(
       modifier =
         modifier
           .clip(shape)
-          .background(fillBrush)
-          .border(1.dp, borderBrush, shape)
+          .background(containerColor)
+          .border(1.dp, borderColor, shape)
           .then(clickableModifier)
           .padding(contentPadding),
       verticalAlignment = Alignment.CenterVertically,
@@ -305,122 +245,419 @@ fun LiquidGlassPill(
   }
 }
 
-data class LiquidNavItem(
-  val label: String,
-  val icon: ImageVector,
-  val selected: Boolean,
-  val testTag: String,
-  val onClick: () -> Unit,
-)
-
+/**
+ * Liquid Glass Toggle Switch with frosted refractive glass track, specular sheen,
+ * and spring-animated glass droplet thumb.
+ */
 @Composable
-fun LiquidGlassFloatingNavBar(
-  items: List<LiquidNavItem>,
+fun LiquidGlassSwitch(
+  checked: Boolean,
+  onCheckedChange: ((Boolean) -> Unit)?,
   modifier: Modifier = Modifier,
+  enabled: Boolean = true,
+  accentTint: Color = MaterialTheme.colorScheme.primary,
 ) {
   val isDark = isLiquidGlassDarkTheme()
-  val capsuleShape = RoundedCornerShape(32.dp)
-  val borderBrush = glassSpecularBorderBrush(isDark = isDark)
-  val fillBrush = glassFillBrush(isDark = isDark, emphasized = true)
+  val trackWidth = 54.dp
+  val trackHeight = 32.dp
+  val thumbSize = 24.dp
+  val thumbPadding = 4.dp
+
+  val thumbOffset by
+    animateDpAsState(
+      targetValue = if (checked) trackWidth - thumbSize - thumbPadding else thumbPadding,
+      animationSpec =
+        spring(
+          dampingRatio = Spring.DampingRatioMediumBouncy,
+          stiffness = Spring.StiffnessMedium,
+        ),
+      label = "liquidGlassSwitchThumbOffset",
+    )
+
+  val trackTopColor by
+    animateColorAsState(
+      targetValue =
+        when {
+          checked && isDark -> accentTint.copy(alpha = 0.56f)
+          checked -> accentTint.copy(alpha = 0.42f)
+          isDark -> IceGlassFillTopDark.copy(alpha = 0.78f)
+          else -> IceGlassFillTopLight.copy(alpha = 0.90f)
+        },
+      label = "liquidGlassSwitchTrackTop",
+    )
+  val trackBottomColor by
+    animateColorAsState(
+      targetValue =
+        when {
+          checked && isDark -> accentTint.copy(alpha = 0.30f)
+          checked -> accentTint.copy(alpha = 0.22f)
+          isDark -> IceGlassFillBottomDark.copy(alpha = 0.62f)
+          else -> IceGlassFillBottomLight.copy(alpha = 0.72f)
+        },
+      label = "liquidGlassSwitchTrackBottom",
+    )
+  val borderHighlight by
+    animateColorAsState(
+      targetValue =
+        if (checked) accentTint.copy(alpha = if (isDark) 0.72f else 0.60f)
+        else if (isDark) Color.White.copy(alpha = 0.28f)
+        else Color.White.copy(alpha = 0.95f),
+      label = "liquidGlassSwitchBorder",
+    )
+
+  val interactionSource = remember { MutableInteractionSource() }
+  val toggleModifier =
+    if (onCheckedChange != null) {
+      Modifier.toggleable(
+        value = checked,
+        enabled = enabled,
+        role = Role.Switch,
+        interactionSource = interactionSource,
+        indication = ripple(bounded = false, radius = 26.dp),
+        onValueChange = onCheckedChange,
+      )
+    } else {
+      Modifier
+    }
+
+  val sheenColor = if (isDark) Color.White.copy(alpha = 0.14f) else Color.White.copy(alpha = 0.68f)
+  val thumbTop =
+    if (isDark) Color(0xFFF8FAFC).copy(alpha = if (checked) 0.96f else 0.80f)
+    else Color.White.copy(alpha = 0.98f)
+  val thumbBottom =
+    if (checked) accentTint.copy(alpha = if (isDark) 0.22f else 0.10f).compositeOnWhite(isDark)
+    else if (isDark) Color(0xFF94A3B8).copy(alpha = 0.55f)
+    else Color(0xFFDCE7F3)
 
   Box(
     modifier =
       modifier
-        .fillMaxWidth()
-        .navigationBarsPadding()
-        .padding(horizontal = 16.dp, vertical = 10.dp),
+        .minimumInteractiveComponentSize()
+        .then(toggleModifier)
+        .alpha(if (enabled) 1f else 0.48f),
     contentAlignment = Alignment.Center,
   ) {
-    Surface(
+    Box(
       modifier =
         Modifier
-          .widthIn(max = 520.dp)
-          .fillMaxWidth()
+          .size(width = trackWidth, height = trackHeight)
           .shadow(
-            elevation = 16.dp,
-            shape = capsuleShape,
-            ambientColor = if (isDark) Color.Black.copy(alpha = 0.65f) else Color(0xFF0F172A).copy(alpha = 0.16f),
-            spotColor = if (isDark) Color.Black.copy(alpha = 0.65f) else Color(0xFF0F172A).copy(alpha = 0.14f),
+            elevation = if (checked) 4.dp else 2.dp,
+            shape = RoundedCornerShape(50),
+            ambientColor = (if (checked) accentTint else Color.Black).copy(alpha = 0.20f),
+            spotColor = (if (checked) accentTint else Color.Black).copy(alpha = 0.18f),
           )
-          .clip(capsuleShape)
-          .border(1.dp, borderBrush, capsuleShape),
-      shape = capsuleShape,
-      color = Color.Transparent,
+          .clip(RoundedCornerShape(50))
+          .background(Brush.verticalGradient(listOf(trackTopColor, trackBottomColor)))
+          .drawBehind {
+            drawRect(
+              brush =
+                Brush.verticalGradient(
+                  colors = listOf(sheenColor, Color.Transparent),
+                  endY = size.height * 0.50f,
+                )
+            )
+          }
+          .border(
+            width = 1.dp,
+            brush =
+              Brush.linearGradient(
+                listOf(
+                  borderHighlight,
+                  if (isDark) Color.White.copy(alpha = 0.12f) else Color(0xFF94A3B8).copy(alpha = 0.35f),
+                )
+              ),
+            shape = RoundedCornerShape(50),
+          ),
+      contentAlignment = Alignment.CenterStart,
     ) {
+      Box(
+        modifier =
+          Modifier
+            .offset(x = thumbOffset)
+            .size(thumbSize)
+            .shadow(
+              elevation = 4.dp,
+              shape = CircleShape,
+              ambientColor = Color.Black.copy(alpha = 0.25f),
+              spotColor = Color.Black.copy(alpha = 0.22f),
+            )
+            .clip(CircleShape)
+            .background(Brush.verticalGradient(listOf(thumbTop, thumbBottom)))
+            .border(
+              width = 1.dp,
+              color =
+                if (checked) accentTint.copy(alpha = if (isDark) 0.55f else 0.40f)
+                else Color.White.copy(alpha = if (isDark) 0.45f else 0.90f),
+              shape = CircleShape,
+            ),
+        contentAlignment = Alignment.Center,
+      ) {
+        if (checked) {
+          Box(
+            modifier =
+              Modifier
+                .size(6.dp)
+                .clip(CircleShape)
+                .background(accentTint.copy(alpha = 0.75f))
+          )
+        }
+      }
+    }
+  }
+}
+
+private fun Color.compositeOnWhite(isDark: Boolean): Color =
+  if (isDark) Color(0xFFDCE7F3) else Color(0xFFF1F7FD)
+
+/**
+ * Liquid Glass Pill Toggle Chip (replaces FilterChip for filters, modes, presets, and option toggles)
+ * using the app's matching Inter/PlusJakartaSans typography.
+ */
+@Composable
+fun LiquidGlassToggleChip(
+  selected: Boolean,
+  onClick: () -> Unit,
+  label: @Composable () -> Unit,
+  modifier: Modifier = Modifier,
+  enabled: Boolean = true,
+  leadingIcon: (@Composable () -> Unit)? = null,
+  accentTint: Color = MaterialTheme.colorScheme.primary,
+) {
+  val isDark = isLiquidGlassDarkTheme()
+  val shape = RoundedCornerShape(50)
+
+  val topFill by
+    animateColorAsState(
+      targetValue =
+        when {
+          selected && isDark -> accentTint.copy(alpha = 0.36f)
+          selected -> accentTint.copy(alpha = 0.22f)
+          isDark -> IceGlassFillTopDark.copy(alpha = 0.72f)
+          else -> IceGlassFillTopLight.copy(alpha = 0.88f)
+        },
+      label = "liquidChipTopFill",
+    )
+  val bottomFill by
+    animateColorAsState(
+      targetValue =
+        when {
+          selected && isDark -> accentTint.copy(alpha = 0.18f)
+          selected -> accentTint.copy(alpha = 0.10f)
+          isDark -> IceGlassFillBottomDark.copy(alpha = 0.56f)
+          else -> IceGlassFillBottomLight.copy(alpha = 0.72f)
+        },
+      label = "liquidChipBottomFill",
+    )
+  val contentColor by
+    animateColorAsState(
+      targetValue =
+        if (selected) {
+          if (isDark) Color.White else MaterialTheme.colorScheme.primary
+        } else {
+          MaterialTheme.colorScheme.onSurfaceVariant
+        },
+      label = "liquidChipContentColor",
+    )
+
+  val sheenColor = if (isDark) Color.White.copy(alpha = 0.12f) else Color.White.copy(alpha = 0.65f)
+  val borderBrush =
+    glassSpecularBorderBrush(
+      isDark = isDark,
+      accentTint = if (selected) accentTint else null,
+    )
+
+  Box(
+    modifier =
+      modifier
+        .defaultMinSize(minHeight = 36.dp)
+        .shadow(
+          elevation = if (selected) 5.dp else 2.dp,
+          shape = shape,
+          ambientColor = (if (selected) accentTint else Color.Black).copy(alpha = 0.18f),
+          spotColor = (if (selected) accentTint else Color.Black).copy(alpha = 0.15f),
+        )
+        .clip(shape)
+        .background(Brush.verticalGradient(listOf(topFill, bottomFill)))
+        .drawBehind {
+          drawRect(
+            brush =
+              Brush.verticalGradient(
+                colors = listOf(sheenColor, Color.Transparent),
+                endY = size.height * 0.48f,
+              )
+          )
+        }
+        .border(width = if (selected) 1.25.dp else 1.dp, brush = borderBrush, shape = shape)
+        .selectable(
+          selected = selected,
+          enabled = enabled,
+          role = Role.Checkbox,
+          onClick = onClick,
+        )
+        .alpha(if (enabled) 1f else 0.48f)
+        .padding(horizontal = 14.dp, vertical = 8.dp),
+    contentAlignment = Alignment.Center,
+  ) {
+    val labelStyle =
+      MaterialTheme.typography.labelLarge.copy(
+        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+      )
+    CompositionLocalProvider(
+      LocalContentColor provides contentColor,
+      androidx.compose.material3.LocalTextStyle provides labelStyle,
+    ) {
+      Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center,
+      ) {
+        if (leadingIcon != null) {
+          leadingIcon()
+          Spacer(modifier = Modifier.width(6.dp))
+        } else if (selected) {
+          Icon(
+            imageVector = Icons.Filled.Check,
+            contentDescription = null,
+            modifier = Modifier.size(15.dp),
+          )
+          Spacer(modifier = Modifier.width(6.dp))
+        }
+        label()
+      }
+    }
+  }
+}
+
+data class LiquidSegmentedOption(
+  val label: String,
+  val icon: ImageVector? = null,
+  val testTag: String? = null,
+)
+
+/**
+ * Liquid Glass Segmented Toggle for switching between primary modes (e.g. Create Mess / Join via Code)
+ * with matching PlusJakartaSans / Inter typography.
+ */
+@Composable
+fun LiquidGlassSegmentedToggle(
+  options: List<LiquidSegmentedOption>,
+  selectedIndex: Int,
+  onSelect: (Int) -> Unit,
+  modifier: Modifier = Modifier,
+  accentTint: Color = MaterialTheme.colorScheme.primary,
+) {
+  val isDark = isLiquidGlassDarkTheme()
+  val outerShape = RoundedCornerShape(20.dp)
+  val outerFill = glassFillBrush(isDark = isDark, emphasized = false)
+  val outerBorder = glassSpecularBorderBrush(isDark = isDark)
+
+  Row(
+    modifier =
+      modifier
+        .fillMaxWidth()
+        .shadow(
+          elevation = 4.dp,
+          shape = outerShape,
+          ambientColor = Color.Black.copy(alpha = if (isDark) 0.45f else 0.10f),
+          spotColor = Color.Black.copy(alpha = if (isDark) 0.45f else 0.08f),
+        )
+        .clip(outerShape)
+        .background(outerFill)
+        .border(1.dp, outerBorder, outerShape)
+        .padding(4.dp),
+    horizontalArrangement = Arrangement.spacedBy(4.dp),
+    verticalAlignment = Alignment.CenterVertically,
+  ) {
+    options.forEachIndexed { index, option ->
+      val selected = index == selectedIndex
+      val pillShape = RoundedCornerShape(16.dp)
+      val activeTop by
+        animateColorAsState(
+          targetValue =
+            if (selected) accentTint.copy(alpha = if (isDark) 0.38f else 0.22f)
+            else Color.Transparent,
+          label = "segTop",
+        )
+      val activeBottom by
+        animateColorAsState(
+          targetValue =
+            if (selected) accentTint.copy(alpha = if (isDark) 0.20f else 0.10f)
+            else Color.Transparent,
+          label = "segBottom",
+        )
+      val textColor by
+        animateColorAsState(
+          targetValue =
+            if (selected) {
+              if (isDark) Color.White else MaterialTheme.colorScheme.primary
+            } else {
+              MaterialTheme.colorScheme.onSurfaceVariant
+            },
+          label = "segTextColor",
+        )
+      val itemBorder =
+        if (selected) {
+          glassSpecularBorderBrush(isDark = isDark, accentTint = accentTint)
+        } else {
+          null
+        }
+      val sheenColor = if (isDark) Color.White.copy(alpha = 0.14f) else Color.White.copy(alpha = 0.60f)
+
+      val tagModifier = option.testTag?.let { Modifier.testTag(it) } ?: Modifier
       Row(
         modifier =
           Modifier
-            .background(fillBrush)
-            .padding(horizontal = 6.dp, vertical = 6.dp),
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
+            .weight(1f)
+            .then(tagModifier)
+            .defaultMinSize(minHeight = 44.dp)
+            .clip(pillShape)
+            .let { base ->
+              if (selected) {
+                base
+                  .background(Brush.verticalGradient(listOf(activeTop, activeBottom)))
+                  .drawBehind {
+                    drawRect(
+                      brush =
+                        Brush.verticalGradient(
+                          colors = listOf(sheenColor, Color.Transparent),
+                          endY = size.height * 0.48f,
+                        )
+                    )
+                  }
+                  .let { bordered ->
+                    if (itemBorder != null) bordered.border(1.dp, itemBorder, pillShape) else bordered
+                  }
+              } else {
+                base
+              }
+            }
+            .selectable(
+              selected = selected,
+              role = Role.Tab,
+              onClick = { onSelect(index) },
+            )
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically,
       ) {
-        items.forEach { item ->
-          val activeContainer by
-            animateColorAsState(
-              targetValue =
-                if (item.selected) {
-                  MaterialTheme.colorScheme.primaryContainer.copy(alpha = if (isDark) 0.72f else 0.85f)
-                } else {
-                  Color.Transparent
-                },
-              label = "navPillContainer",
-            )
-          val activeContent by
-            animateColorAsState(
-              targetValue =
-                if (item.selected) {
-                  MaterialTheme.colorScheme.primary
-                } else {
-                  MaterialTheme.colorScheme.onSurfaceVariant
-                },
-              label = "navPillContent",
-            )
-          val itemBorder =
-            if (item.selected) {
-              BorderStroke(
-                width = 0.8.dp,
-                color = MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.35f else 0.25f),
-              )
-            } else {
-              null
-            }
-
-          Surface(
-            modifier =
-              Modifier
-                .weight(1f)
-                .testTag(item.testTag)
-                .clip(RoundedCornerShape(24.dp))
-                .clickable(onClick = item.onClick),
-            shape = RoundedCornerShape(24.dp),
-            color = activeContainer,
-            border = itemBorder,
-          ) {
-            Column(
-              modifier = Modifier.padding(vertical = 8.dp, horizontal = 4.dp),
-              horizontalAlignment = Alignment.CenterHorizontally,
-              verticalArrangement = Arrangement.spacedBy(2.dp),
-            ) {
-              Icon(
-                imageVector = item.icon,
-                contentDescription = item.label,
-                tint = activeContent,
-                modifier = Modifier.size(20.dp),
-              )
-              Text(
-                text = item.label,
-                style = MaterialTheme.typography.labelSmall,
-                fontSize = 11.sp,
-                fontWeight = if (item.selected) FontWeight.SemiBold else FontWeight.Medium,
-                color = activeContent,
-                maxLines = 1,
-                softWrap = false,
-                overflow = TextOverflow.Ellipsis,
-              )
-            }
-          }
+        if (option.icon != null) {
+          Icon(
+            imageVector = option.icon,
+            contentDescription = null,
+            tint = textColor,
+            modifier = Modifier.size(18.dp),
+          )
+          Spacer(modifier = Modifier.width(6.dp))
         }
+        Text(
+          text = option.label,
+          style = MaterialTheme.typography.titleSmall,
+          fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+          color = textColor,
+          maxLines = 1,
+          softWrap = false,
+          overflow = TextOverflow.Ellipsis,
+        )
       }
     }
   }
@@ -428,27 +665,15 @@ fun LiquidGlassFloatingNavBar(
 
 @Composable
 fun glassIconButtonColors() =
-  androidx.compose.material3.IconButtonDefaults.filledTonalIconButtonColors(
-    containerColor =
-      if (isLiquidGlassDarkTheme()) {
-        Color.White.copy(alpha = 0.09f)
-      } else {
-        Color.White.copy(alpha = 0.72f)
-      },
+  IconButtonDefaults.filledTonalIconButtonColors(
+    containerColor = MaterialTheme.colorScheme.surfaceVariant,
     contentColor = MaterialTheme.colorScheme.onSurface,
   )
 
 @Composable
 fun GlassDivider(modifier: Modifier = Modifier) {
-  val isDark = isLiquidGlassDarkTheme()
-  Box(
-    modifier =
-      modifier
-        .fillMaxWidth()
-        .padding(vertical = 2.dp)
-        .height(1.dp)
-        .background(
-          if (isDark) Color.White.copy(alpha = 0.08f) else Color(0xFF94A3B8).copy(alpha = 0.22f)
-        )
+  HorizontalDivider(
+    modifier = modifier,
+    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
   )
 }

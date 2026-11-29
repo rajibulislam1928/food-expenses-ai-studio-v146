@@ -47,12 +47,13 @@ import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.OutlinedButton
@@ -103,15 +104,10 @@ import com.example.ui.MessDashboardData
 import com.example.ui.MessTab
 import com.example.ui.MessUiState
 import com.example.ui.MessViewModel
-import com.example.ui.theme.GlassDivider
 import com.example.ui.theme.LiquidGlassBackdrop
 import com.example.ui.theme.LiquidGlassCard
-import com.example.ui.theme.LiquidGlassFloatingNavBar
 import com.example.ui.theme.LiquidGlassPill
-import com.example.ui.theme.LiquidNavItem
-import com.example.ui.theme.glassFillBrush
-import com.example.ui.theme.glassSpecularBorderBrush
-import com.example.ui.theme.isLiquidGlassDarkTheme
+import com.example.ui.theme.LiquidGlassToggleChip
 import com.example.update.AppUpdateUiState
 import java.time.LocalDate
 import java.util.Locale
@@ -214,7 +210,7 @@ fun MessAppScaffold(
       MessUiState.Loading -> {
         Scaffold(
           snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
-          containerColor = Color.Transparent,
+          containerColor = MaterialTheme.colorScheme.background,
         ) { innerPadding ->
           Box(
             modifier = Modifier.fillMaxSize().padding(innerPadding),
@@ -244,7 +240,7 @@ fun MessAppScaffold(
       is MessUiState.Error -> {
         Scaffold(
           snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
-          containerColor = Color.Transparent,
+          containerColor = MaterialTheme.colorScheme.background,
         ) { innerPadding ->
           Box(
             modifier = Modifier.fillMaxSize().padding(innerPadding).padding(24.dp),
@@ -361,7 +357,6 @@ private fun MessDashboardContent(
   onSignOut: () -> Unit,
 ) {
   val context = LocalContext.current
-  val isDark = isLiquidGlassDarkTheme()
   val isCycleClosed = data.activeCycle?.status == CycleStatus.CLOSED.name
   val isManager =
     data.activeGroup.ownerUid == data.currentUserId &&
@@ -438,11 +433,11 @@ private fun MessDashboardContent(
 
     Scaffold(
       topBar = {
-        Column(modifier = Modifier.background(glassFillBrush(isDark = isDark, emphasized = true))) {
+        Column(modifier = Modifier.background(MaterialTheme.colorScheme.surface)) {
           TopAppBar(
             colors =
               TopAppBarDefaults.topAppBarColors(
-                containerColor = Color.Transparent,
+                containerColor = MaterialTheme.colorScheme.surface,
               ),
             title = {
               Box {
@@ -579,7 +574,7 @@ private fun MessDashboardContent(
               }
             },
           )
-          GlassDivider()
+          HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
           val availableRelease =
             when (appUpdateState) {
               is AppUpdateUiState.UpdateAvailable -> appUpdateState.release
@@ -634,18 +629,28 @@ private fun MessDashboardContent(
       },
       bottomBar = {
         if (!isWideLayout) {
-          LiquidGlassFloatingNavBar(
-            items =
-              navItems.map { item ->
-                LiquidNavItem(
-                  label = stringResource(item.labelRes),
-                  icon = item.icon,
-                  selected = selectedTab == item.tab,
-                  testTag = item.testTag,
-                  onClick = { viewModel.selectTab(item.tab) },
-                )
-              },
-          )
+          NavigationBar(
+            containerColor = MaterialTheme.colorScheme.surface,
+            tonalElevation = 3.dp,
+          ) {
+            navItems.forEach { item ->
+              val label = stringResource(item.labelRes)
+              NavigationBarItem(
+                selected = selectedTab == item.tab,
+                onClick = { viewModel.selectTab(item.tab) },
+                icon = { Icon(item.icon, contentDescription = label) },
+                label = {
+                  Text(
+                    text = label,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
+                  )
+                },
+                modifier = Modifier.testTag(item.testTag),
+              )
+            }
+          }
         }
       },
       floatingActionButton = {
@@ -659,21 +664,13 @@ private fun MessDashboardContent(
         }
       },
       snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
-      containerColor = Color.Transparent,
+      containerColor = MaterialTheme.colorScheme.background,
     ) { innerPadding ->
       Row(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
         if (isWideLayout) {
           NavigationRail(
-            modifier =
-              Modifier
-                .fillMaxHeight()
-                .background(glassFillBrush(isDark = isDark, emphasized = false))
-                .border(
-                  1.dp,
-                  glassSpecularBorderBrush(isDark = isDark),
-                  androidx.compose.ui.graphics.RectangleShape,
-                ),
-            containerColor = Color.Transparent,
+            modifier = Modifier.fillMaxHeight(),
+            containerColor = MaterialTheme.colorScheme.surface,
           ) {
             Spacer(modifier = Modifier.height(12.dp))
             navItems.forEach { item ->
@@ -977,7 +974,7 @@ private fun GroupSettingsDialog(
         Text("Default Currency", style = MaterialTheme.typography.labelLarge)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
           listOf("৳", "₹", "$", "£").forEach { sym ->
-            FilterChip(
+            LiquidGlassToggleChip(
               selected = currency == sym,
               onClick = { currency = sym },
               label = { Text(sym) },
@@ -987,7 +984,7 @@ private fun GroupSettingsDialog(
         Text("Default Cycle Mode", style = MaterialTheme.typography.labelLarge)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
           CycleMode.entries.forEach { m ->
-            FilterChip(
+            LiquidGlassToggleChip(
               selected = mode == m,
               onClick = { mode = m },
               label = { Text(m.label) },
@@ -997,17 +994,17 @@ private fun GroupSettingsDialog(
         if (mode == CycleMode.WEEKLY) {
           Text("Week starts", style = MaterialTheme.typography.labelLarge)
           Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilterChip(
+            LiquidGlassToggleChip(
               selected = customWeekStartEpochDay < 0L && weekStartDay == java.time.DayOfWeek.SATURDAY.value,
               onClick = { weekStartDay = java.time.DayOfWeek.SATURDAY.value; customWeekStartEpochDay = -1L },
               label = { Text("Saturday") },
             )
-            FilterChip(
+            LiquidGlassToggleChip(
               selected = customWeekStartEpochDay < 0L && weekStartDay == java.time.DayOfWeek.SUNDAY.value,
               onClick = { weekStartDay = java.time.DayOfWeek.SUNDAY.value; customWeekStartEpochDay = -1L },
               label = { Text("Sunday") },
             )
-            FilterChip(
+            LiquidGlassToggleChip(
               selected = customWeekStartEpochDay >= 0L,
               onClick = { showWeekStartDatePicker = true },
               label = {

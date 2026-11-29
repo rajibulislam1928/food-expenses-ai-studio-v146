@@ -27,7 +27,6 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material3.Button
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -60,6 +59,7 @@ import com.example.domain.MessCalculator
 import com.example.domain.ReminderMessageBuilder
 import com.example.domain.ReminderStyle
 import com.example.domain.SettlementTransfer
+import com.example.ui.theme.LiquidGlassToggleChip
 import com.example.ui.theme.NegativeCrimson
 import com.example.ui.theme.NegativeCrimsonDark
 import com.example.ui.theme.TabularNumberStyle
@@ -162,7 +162,7 @@ fun SendReminderDialog(
           )
           Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             ReminderStyle.entries.forEach { style ->
-              FilterChip(
+              LiquidGlassToggleChip(
                 selected = selectedStyle == style,
                 onClick = {
                   selectedStyle = style

@@ -20,15 +20,11 @@ import androidx.compose.material.icons.filled.AddHome
 import androidx.compose.material.icons.filled.GroupAdd
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
@@ -39,11 +35,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.example.data.model.CycleMode
 import com.example.ui.theme.LiquidGlassCard
+import com.example.ui.theme.LiquidGlassSegmentedToggle
+import com.example.ui.theme.LiquidGlassToggleChip
+import com.example.ui.theme.LiquidSegmentedOption
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -75,7 +73,7 @@ fun GroupOnboardingScreen(
   Scaffold(
     topBar = {
       TopAppBar(
-        colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
+        colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surface),
         title = { Text("Setup Your Mess") },
         actions = {
           if (onOpenProfile != null) {
@@ -103,7 +101,7 @@ fun GroupOnboardingScreen(
         },
       )
     },
-    containerColor = Color.Transparent,
+    containerColor = MaterialTheme.colorScheme.background,
   ) { innerPadding ->
     Column(
       modifier =
@@ -123,26 +121,15 @@ fun GroupOnboardingScreen(
           color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
 
-        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-          SegmentedButton(
-            selected = selectedMode == 0,
-            onClick = { selectedMode = 0 },
-            shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
-            modifier = Modifier.testTag("mode_create_mess"),
-            icon = { Icon(Icons.Filled.AddHome, contentDescription = null) },
-          ) {
-            Text("Create Mess")
-          }
-          SegmentedButton(
-            selected = selectedMode == 1,
-            onClick = { selectedMode = 1 },
-            shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
-            modifier = Modifier.testTag("mode_join_mess"),
-            icon = { Icon(Icons.Filled.GroupAdd, contentDescription = null) },
-          ) {
-            Text("Join via Code")
-          }
-        }
+        LiquidGlassSegmentedToggle(
+          options =
+            listOf(
+              LiquidSegmentedOption("Create Mess", Icons.Filled.AddHome, "mode_create_mess"),
+              LiquidSegmentedOption("Join via Code", Icons.Filled.GroupAdd, "mode_join_mess"),
+            ),
+          selectedIndex = selectedMode,
+          onSelect = { selectedMode = it },
+        )
 
         if (selectedMode == 0) {
           LiquidGlassCard(
@@ -172,7 +159,7 @@ fun GroupOnboardingScreen(
               Text("Billing Cycle", style = MaterialTheme.typography.labelLarge)
               Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 CycleMode.entries.forEach { mode ->
-                  FilterChip(
+                  LiquidGlassToggleChip(
                     selected = cycleMode == mode,
                     onClick = { cycleMode = mode },
                     label = { Text(mode.label) },
@@ -183,7 +170,7 @@ fun GroupOnboardingScreen(
               Text("Currency Symbol", style = MaterialTheme.typography.labelLarge)
               Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf("৳", "₹", "$", "£").forEach { sym ->
-                  FilterChip(
+                  LiquidGlassToggleChip(
                     selected = currency == sym,
                     onClick = { currency = sym },
                     label = { Text(sym) },

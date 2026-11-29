@@ -278,6 +278,7 @@ test("Members can set only their own bounded profile photo, visible to their gro
   const visible = await assertSucceeds(bobDb.collection("messGroups").doc(groupId).collection("members").doc("alice_member").get());
   if (visible.data().avatarBase64 !== "Zm9v") throw new Error("Group member photo was not visible to another member");
   await assertSucceeds(bobMember.update({ avatarBase64: "YmFy", updatedAt: pastTimestamp() }));
+  await assertSucceeds(bobMember.update({ name: "Bob Only Name", updatedAt: pastTimestamp() }));
   await assertSucceeds(bobMember.update({ name: "Bob Updated", avatarBase64: "bmV3", updatedAt: pastTimestamp() }));
   const updatedBob = await assertSucceeds(aliceDb.collection("messGroups").doc(groupId).collection("members").doc("bob_member").get());
   if (updatedBob.data().name !== "Bob Updated") throw new Error("Group member self-rename was not visible to another member");

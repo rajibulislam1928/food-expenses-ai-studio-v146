@@ -44,7 +44,6 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -52,7 +51,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
@@ -82,6 +80,8 @@ import com.example.domain.MessCalculator
 import com.example.domain.ReminderMessageBuilder
 import com.example.ui.MessDashboardData
 import com.example.ui.theme.LiquidGlassSurfaceCard
+import com.example.ui.theme.LiquidGlassSwitch
+import com.example.ui.theme.LiquidGlassToggleChip
 import com.example.ui.theme.NegativeCrimson
 import com.example.ui.theme.NegativeCrimsonDark
 import com.example.ui.theme.PositiveEmerald
@@ -190,7 +190,7 @@ fun LedgerScreen(
             items(data.cycles, key = { it.id }) { cycle ->
               val isSelected = cycle.id == data.activeCycle?.id
               val badge = if (cycle.status == CycleStatus.CLOSED.name) " (Closed)" else ""
-              FilterChip(
+              LiquidGlassToggleChip(
                 selected = isSelected,
                 onClick = { onSwitchCycle(cycle.id) },
                 label = { Text("${cycle.label}$badge") },
@@ -404,7 +404,7 @@ fun LedgerScreen(
                     if (!member.isRemoved) {
                       Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Text("Active", style = MaterialTheme.typography.labelSmall)
-                        Switch(
+                        LiquidGlassSwitch(
                           checked = member.isActive,
                           onCheckedChange = { onToggleMemberActive(member, it) },
                           modifier = Modifier.testTag("member_active_${member.id}"),
@@ -414,7 +414,7 @@ fun LedgerScreen(
                       val managerRow = member.role == "MANAGER" || member.linkedUid == data.activeGroup.ownerUid
                       Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Text("Meals/expenses", style = MaterialTheme.typography.labelSmall)
-                        Switch(
+                        LiquidGlassSwitch(
                           checked = managerRow || member.canEditMealsAndExpenses,
                           onCheckedChange = { if (!managerRow) onToggleMemberEditPermission(member, it) },
                           enabled = !managerRow,
@@ -1054,7 +1054,7 @@ private fun StartNewCycleDialog(
       Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
           CycleMode.entries.forEach { m ->
-            FilterChip(
+            LiquidGlassToggleChip(
               selected = mode == m,
               onClick = { mode = m },
               label = { Text(m.label) },

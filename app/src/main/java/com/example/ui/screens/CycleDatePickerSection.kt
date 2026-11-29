@@ -14,7 +14,6 @@ import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -35,6 +34,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.model.MessCycle
+import com.example.ui.theme.LiquidGlassToggleChip
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -95,7 +95,7 @@ fun CycleDatePickerSection(
       verticalAlignment = Alignment.CenterVertically,
     ) {
       if (todayInCycle) {
-        FilterChip(
+        LiquidGlassToggleChip(
           selected = selectedEpochDay == today,
           onClick = { onDateSelected(today) },
           label = { Text("Today") },
@@ -103,7 +103,7 @@ fun CycleDatePickerSection(
         )
       }
       if (yesterdayInCycle) {
-        FilterChip(
+        LiquidGlassToggleChip(
           selected = selectedEpochDay == yesterday,
           onClick = { onDateSelected(yesterday) },
           label = { Text("Yesterday") },
