@@ -65,3 +65,41 @@ Findings:
 ## Recommendation
 
 Ship v1.4.16 build 56 (join fix) as the baseline, complete Play Console ownership + upload key registration, then implement the GitHub-based in-app updater.
+
+## 6. Production Security Checklist (20 items)
+
+Legend: ✅ Pass/N/A (not applicable to this stack), ⚠️ Partial, ❌ Needs action.
+
+### 01 // Injection & Input
+1. SQL Injection — ✅ N/A (Firestore NoSQL; no raw string-concatenated queries).
+2. XSS — ✅ N/A (Jetpack Compose renders text safely; no WebView or HTML injection).
+3. CSRF — ✅ N/A (native Android app; Firebase Auth tokens, no cookie-based CSRF surface).
+4. File Upload Validation — ✅ Pass (avatar compressed to JPEG with size cap; XLSX parsed via XmlPullParser; no server-side upload endpoint).
+5. SSRF — ✅ N/A (no server-side outbound fetch from the app; client-only).
+
+### 02 // Auth & Access Control
+6. BOLA/IDOR — ✅ Pass (Firestore rules enforce `request.auth.uid in memberUids` on all group data; ownership checked server-side).
+7. Rate Limiting — ⚠️ Partial (Firebase Auth has built-in throttling; no app-level rate limit on Firestore reads). Consider Firebase App Check + budget alerts.
+8. Secure Password Hashing — ✅ N/A (delegated to Firebase Auth).
+9. MFA — ⚠️ Optional (Firebase supports MFA; not enabled in app). Enable for admin/manager if desired.
+10. Server-Side Permissions — ✅ Pass (RBAC enforced in Firestore rules; UI checks are cosmetic only).
+11. Row Level Security — ✅ Pass (Firestore security rules act as RLS; tested by MessRepositoryRuleTest).
+
+### 03 // Secrets & Tokens
+12. JWT Secret Security — ✅ N/A (Firebase manages ID tokens; app uses short-lived tokens via SDK).
+13. Server-Side API Keys — ⚠️ Partial (`google-services.json` is client config with a public API key; restrict it in Google Cloud Console by package name + SHA-1).
+14. Zero LocalStorage Tokens — ✅ Pass (tokens handled by Firebase SDK, not in app SharedPreferences as plaintext).
+15. No Default Credentials — ✅ Pass (no default admin/test accounts shipped).
+
+### 04 // Config & Hygiene
+16. Strict CORS — ✅ N/A (no custom HTTP server/CORS surface in the app).
+17. Webhook Signatures — ✅ N/A (no inbound webhooks in the app).
+18. Disable Source Maps — ✅ N/A (Android release build; no JS source maps).
+19. Clean Production Logs — ⚠️ Partial (Log.w calls exist; ensure no PII/tokens logged. Review `MessViewModel` logging).
+20. Dependency Patching — ⚠️ Action (run Gradle dependency updates + `npm audit` not applicable; use Gradle `dependencyUpdates` and check CVEs for Firebase/Compose).
+
+### Action items
+- Restrict the Firebase API key in Google Cloud Console (package + SHA-1).
+- Enable Firebase App Check for production.
+- Review logging statements for PII.
+- Run dependency vulnerability scan before each release.
