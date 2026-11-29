@@ -4,27 +4,25 @@ import android.content.Intent
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.AccountBalanceWallet
-import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Check
@@ -35,13 +33,12 @@ import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.ReceiptLong
 import androidx.compose.material.icons.filled.Restaurant
 import androidx.compose.material.icons.filled.Sync
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -56,8 +53,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.OutlinedButton
@@ -76,9 +71,11 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -91,6 +88,7 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.BuildConfig
 import com.example.R
 import com.example.data.export.ExportScope
 import com.example.data.export.ReportFormat
@@ -105,9 +103,17 @@ import com.example.ui.MessDashboardData
 import com.example.ui.MessTab
 import com.example.ui.MessUiState
 import com.example.ui.MessViewModel
-import java.text.SimpleDateFormat
+import com.example.ui.theme.GlassDivider
+import com.example.ui.theme.LiquidGlassBackdrop
+import com.example.ui.theme.LiquidGlassCard
+import com.example.ui.theme.LiquidGlassFloatingNavBar
+import com.example.ui.theme.LiquidGlassPill
+import com.example.ui.theme.LiquidNavItem
+import com.example.ui.theme.glassFillBrush
+import com.example.ui.theme.glassSpecularBorderBrush
+import com.example.ui.theme.isLiquidGlassDarkTheme
+import com.example.update.AppUpdateUiState
 import java.time.LocalDate
-import java.util.Date
 import java.util.Locale
 
 @Composable
@@ -117,6 +123,7 @@ fun MessAppScaffold(
   userEmail: String,
   onSignOut: () -> Unit,
 ) {
+  val context = LocalContext.current
   val uiState by viewModel.uiState.collectAsStateWithLifecycle()
   val selectedTab by viewModel.selectedTab.collectAsStateWithLifecycle()
   val selectedDateEpochDay by viewModel.selectedDateEpochDay.collectAsStateWithLifecycle()
@@ -124,6 +131,17 @@ fun MessAppScaffold(
   val isBusy by viewModel.isBusy.collectAsStateWithLifecycle()
   val lastSyncedMillis by viewModel.lastSyncedMillis.collectAsStateWithLifecycle()
   val snackbarMessage by viewModel.snackbarMessage.collectAsStateWithLifecycle()
+  val liveUserProfile by viewModel.liveUserProfile.collectAsStateWithLifecycle()
+  val appUpdateState by viewModel.appUpdateState.collectAsStateWithLifecycle()
+  val isGoogleLinked by viewModel.isGoogleLinked.collectAsStateWithLifecycle()
+  val liveEmail by viewModel.liveEmail.collectAsStateWithLifecycle()
+
+  var showProfilePage by rememberSaveable { mutableStateOf(false) }
+
+  val profilePhotoLauncher =
+    rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+      if (uri != null) viewModel.updateMyProfilePhoto(uri)
+    }
 
   val snackbarHostState = remember { SnackbarHostState() }
 
@@ -135,118 +153,185 @@ fun MessAppScaffold(
     }
   }
 
-  when (val state = uiState) {
-    MessUiState.Loading -> {
-      Scaffold(
-        snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
-        containerColor = MaterialTheme.colorScheme.background,
-      ) { innerPadding ->
-        Box(
-          modifier = Modifier.fillMaxSize().padding(innerPadding),
-          contentAlignment = Alignment.Center,
-        ) {
-          Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-          ) {
-            CircularProgressIndicator()
-            Text(
-              text = "Syncing mess ledger...",
-              style = MaterialTheme.typography.bodyMedium,
-              color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-          }
-        }
-      }
-    }
+  val readyData = (uiState as? MessUiState.Ready)?.data
+  val linkedMember =
+    readyData?.members?.firstOrNull { it.linkedUid == readyData.currentUserId && !it.isRemoved }
+  val resolvedDisplayName =
+    linkedMember?.name?.takeIf { it.isNotBlank() }
+      ?: liveUserProfile?.displayName?.takeIf { it.isNotBlank() }
+      ?: userDisplayName
+  val resolvedEmail =
+    liveEmail.takeIf { it.isNotBlank() }
+      ?: liveUserProfile?.email?.takeIf { it.isNotBlank() }
+      ?: userEmail
+  val resolvedPhotoBase64 = linkedMember?.avatarBase64.orEmpty()
 
-    is MessUiState.Error -> {
-      Scaffold(
-        snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
-        containerColor = MaterialTheme.colorScheme.background,
-      ) { innerPadding ->
-        Box(
-          modifier = Modifier.fillMaxSize().padding(innerPadding).padding(24.dp),
-          contentAlignment = Alignment.Center,
-        ) {
-          Card(
-            shape = RoundedCornerShape(20.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-          ) {
-            Column(
-              modifier = Modifier.padding(24.dp),
-              verticalArrangement = Arrangement.spacedBy(12.dp),
-              horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-              Text(
-                text = "Could Not Sync Mess Data",
-                style = MaterialTheme.typography.titleLarge,
-              )
-              Text(
-                text = state.message,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-              )
-              Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                OutlinedButton(
-                  onClick = onSignOut,
-                  modifier = Modifier.height(48.dp).testTag("error_sign_out_button"),
-                ) {
-                  Text(stringResource(R.string.sign_out))
-                }
-                Button(
-                  onClick = { viewModel.triggerManualSync() },
-                  modifier = Modifier.height(48.dp).testTag("error_retry_button"),
-                ) {
-                  Text("Retry Sync")
-                }
-              }
-            }
-          }
-        }
-      }
-    }
-
-    is MessUiState.NeedsGroup -> {
+  LiquidGlassBackdrop(modifier = Modifier.fillMaxSize()) {
+    if (showProfilePage) {
       Box(modifier = Modifier.fillMaxSize()) {
-        GroupOnboardingScreen(
-          defaultUserName = userDisplayName,
+        ProfileScreen(
+          displayName = resolvedDisplayName,
+          email = resolvedEmail,
+          photoBase64 = resolvedPhotoBase64,
+          isGoogleLinked = isGoogleLinked,
+          canUpdatePhoto = linkedMember != null,
           isBusy = isBusy,
-          onCreateGroup = { name, currency, cycleMode, creatorName, roommatesCsv ->
-            viewModel.createMessGroup(
-              name = name,
-              currencySymbol = currency,
-              cycleMode = cycleMode,
-              creatorMemberName = creatorName,
-              initialMembersCsv = roommatesCsv,
+          currentVersionName = BuildConfig.VERSION_NAME,
+          appUpdateState = appUpdateState,
+          lastSyncedMillis = lastSyncedMillis,
+          onNavigateBack = { showProfilePage = false },
+          onPickPhoto = { profilePhotoLauncher.launch("image/*") },
+          onRemovePhoto = { viewModel.updateMyProfilePhoto(null) },
+          onSaveName = { viewModel.updateMyProfileName(it) },
+          onSignInOrSwitchGoogle = {
+            viewModel.linkOrSwitchGoogleAccount(
+              context = context,
+              forceAccountChooser = isGoogleLinked,
             )
           },
-          onJoinGroup = { code, memberName ->
-            viewModel.joinMessGroup(inviteCode = code, memberDisplayName = memberName)
+          onCheckForUpdates = { viewModel.checkForAppUpdate(silentIfUpToDate = false) },
+          onDownloadAndInstallUpdate = { release ->
+            viewModel.downloadAndInstallUpdate(context, release)
           },
-          onSignOut = onSignOut,
+          onInstallReadyApk = { release, path ->
+            viewModel.installReadyUpdate(context, release, path)
+          },
+          onOpenReleasePage = { url -> viewModel.openLatestReleasePage(context, url) },
+          onSignOut = {
+            showProfilePage = false
+            onSignOut()
+          },
         )
         SnackbarHost(
           hostState = snackbarHostState,
           modifier = Modifier.align(Alignment.BottomCenter).padding(16.dp),
         )
       }
+      return@LiquidGlassBackdrop
     }
 
-    is MessUiState.Ready -> {
-      MessDashboardContent(
-        data = state.data,
-        selectedTab = selectedTab,
-        selectedDateEpochDay = selectedDateEpochDay,
-        txFilter = txFilter,
-        isBusy = isBusy,
-        lastSyncedMillis = lastSyncedMillis,
-        userDisplayName = userDisplayName,
-        userEmail = userEmail,
-        snackbarHostState = snackbarHostState,
-        viewModel = viewModel,
-        onSignOut = onSignOut,
-      )
+    when (val state = uiState) {
+      MessUiState.Loading -> {
+        Scaffold(
+          snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
+          containerColor = Color.Transparent,
+        ) { innerPadding ->
+          Box(
+            modifier = Modifier.fillMaxSize().padding(innerPadding),
+            contentAlignment = Alignment.Center,
+          ) {
+            LiquidGlassCard(
+              cornerRadius = 24.dp,
+              contentPadding = PaddingValues(28.dp),
+              emphasized = true,
+            ) {
+              Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+              ) {
+                CircularProgressIndicator()
+                Text(
+                  text = "Syncing mess ledger...",
+                  style = MaterialTheme.typography.bodyMedium,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+              }
+            }
+          }
+        }
+      }
+
+      is MessUiState.Error -> {
+        Scaffold(
+          snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
+          containerColor = Color.Transparent,
+        ) { innerPadding ->
+          Box(
+            modifier = Modifier.fillMaxSize().padding(innerPadding).padding(24.dp),
+            contentAlignment = Alignment.Center,
+          ) {
+            LiquidGlassCard(
+              cornerRadius = 24.dp,
+              contentPadding = PaddingValues(24.dp),
+              emphasized = true,
+            ) {
+              Column(
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+              ) {
+                Text(
+                  text = "Could Not Sync Mess Data",
+                  style = MaterialTheme.typography.titleLarge,
+                )
+                Text(
+                  text = state.message,
+                  style = MaterialTheme.typography.bodyMedium,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                  OutlinedButton(
+                    onClick = onSignOut,
+                    modifier = Modifier.height(48.dp).testTag("error_sign_out_button"),
+                  ) {
+                    Text(stringResource(R.string.sign_out))
+                  }
+                  Button(
+                    onClick = { viewModel.triggerManualSync() },
+                    modifier = Modifier.height(48.dp).testTag("error_retry_button"),
+                  ) {
+                    Text("Retry Sync")
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+
+      is MessUiState.NeedsGroup -> {
+        Box(modifier = Modifier.fillMaxSize()) {
+          GroupOnboardingScreen(
+            defaultUserName = resolvedDisplayName,
+            isBusy = isBusy,
+            onCreateGroup = { name, currency, cycleMode, creatorName, roommatesCsv ->
+              viewModel.createMessGroup(
+                name = name,
+                currencySymbol = currency,
+                cycleMode = cycleMode,
+                creatorMemberName = creatorName,
+                initialMembersCsv = roommatesCsv,
+              )
+            },
+            onJoinGroup = { code, memberName ->
+              viewModel.joinMessGroup(inviteCode = code, memberDisplayName = memberName)
+            },
+            onSignOut = onSignOut,
+            onOpenProfile = { showProfilePage = true },
+          )
+          SnackbarHost(
+            hostState = snackbarHostState,
+            modifier = Modifier.align(Alignment.BottomCenter).padding(16.dp),
+          )
+        }
+      }
+
+      is MessUiState.Ready -> {
+        MessDashboardContent(
+          data = state.data,
+          selectedTab = selectedTab,
+          selectedDateEpochDay = selectedDateEpochDay,
+          txFilter = txFilter,
+          isBusy = isBusy,
+          lastSyncedMillis = lastSyncedMillis,
+          userDisplayName = resolvedDisplayName,
+          userEmail = resolvedEmail,
+          appUpdateState = appUpdateState,
+          snackbarHostState = snackbarHostState,
+          viewModel = viewModel,
+          onOpenProfile = { showProfilePage = true },
+          onSignOut = onSignOut,
+        )
+      }
     }
   }
 }
@@ -269,12 +354,21 @@ private fun MessDashboardContent(
   lastSyncedMillis: Long,
   userDisplayName: String,
   userEmail: String,
+  appUpdateState: AppUpdateUiState,
   snackbarHostState: SnackbarHostState,
   viewModel: MessViewModel,
+  onOpenProfile: () -> Unit,
   onSignOut: () -> Unit,
 ) {
   val context = LocalContext.current
+  val isDark = isLiquidGlassDarkTheme()
   val isCycleClosed = data.activeCycle?.status == CycleStatus.CLOSED.name
+  val isManager =
+    data.activeGroup.ownerUid == data.currentUserId &&
+      data.members.any { it.linkedUid == data.currentUserId && it.role == "MANAGER" }
+  val canEdit =
+    if (data.activeGroup.editPermissionsInitialized) data.currentUserId in data.activeGroup.editorUids
+    else data.currentUserId in data.activeGroup.memberUids
   val downloadState by viewModel.downloadState.collectAsStateWithLifecycle()
   val showExpenseBanner by viewModel.isExpenseBannerVisible.collectAsStateWithLifecycle()
   val unreadActivityCount by viewModel.unreadActivityCount.collectAsStateWithLifecycle()
@@ -283,7 +377,7 @@ private fun MessDashboardContent(
 
   var addTxSheetType by remember { mutableStateOf<TransactionType?>(null) }
   var showGroupMenu by remember { mutableStateOf(false) }
-  var showAccountMenu by remember { mutableStateOf(false) }
+  var updateBannerDismissed by rememberSaveable { mutableStateOf(false) }
   var showGroupSettings by remember { mutableStateOf(false) }
   var showCreateOrJoinDialog by remember { mutableStateOf(false) }
   var pendingExportScope by remember { mutableStateOf(ExportScope.CURRENT_MONTH) }
@@ -325,11 +419,6 @@ private fun MessDashboardContent(
       }
     }
 
-  val profilePhotoLauncher =
-    rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-      if (uri != null) viewModel.updateMyProfilePhoto(uri)
-    }
-
   val navItems = remember {
     listOf(
       NavDestinationItem(MessTab.OVERVIEW, R.string.nav_overview, Icons.Filled.Dashboard, "nav_overview"),
@@ -349,11 +438,11 @@ private fun MessDashboardContent(
 
     Scaffold(
       topBar = {
-        Column {
+        Column(modifier = Modifier.background(glassFillBrush(isDark = isDark, emphasized = true))) {
           TopAppBar(
             colors =
               TopAppBarDefaults.topAppBarColors(
-                containerColor = MaterialTheme.colorScheme.surface,
+                containerColor = Color.Transparent,
               ),
             title = {
               Box {
@@ -454,97 +543,90 @@ private fun MessDashboardContent(
                   contentDescription = stringResource(R.string.sync_now),
                 )
               }
-              IconButton(
-                onClick = { showGroupSettings = true },
-                modifier = Modifier.minimumInteractiveComponentSize().testTag("group_settings_button"),
-              ) {
-                Icon(
-                  imageVector = Icons.Filled.Tune,
-                  contentDescription = "Mess settings",
-                )
-              }
-              Box {
+              if (isManager) {
                 IconButton(
-                  onClick = { showAccountMenu = true },
-                  modifier = Modifier.minimumInteractiveComponentSize().testTag("account_menu_button"),
+                  onClick = { showGroupSettings = true },
+                  modifier = Modifier.minimumInteractiveComponentSize().testTag("group_settings_button"),
+                ) {
+                  Icon(
+                    imageVector = Icons.Filled.Tune,
+                    contentDescription = "Mess settings",
+                  )
+                }
+              }
+              IconButton(
+                onClick = onOpenProfile,
+                modifier = Modifier.minimumInteractiveComponentSize().testTag("account_menu_button"),
+              ) {
+                BadgedBox(
+                  badge = {
+                    if (
+                      appUpdateState is AppUpdateUiState.UpdateAvailable ||
+                        appUpdateState is AppUpdateUiState.ReadyToInstall
+                    ) {
+                      Badge(containerColor = MaterialTheme.colorScheme.primary)
+                    }
+                  }
                 ) {
                   MemberAvatar(
                     name = data.members.firstOrNull { it.linkedUid == data.currentUserId }?.name ?: userDisplayName,
                     photoBase64 = data.members.firstOrNull { it.linkedUid == data.currentUserId }?.avatarBase64.orEmpty(),
-                    size = 30.dp,
+                    size = 32.dp,
+                    openPhotoOnTap = false,
                     modifier = Modifier.testTag("my_profile_avatar"),
-                  )
-                }
-                DropdownMenu(
-                  expanded = showAccountMenu,
-                  onDismissRequest = { showAccountMenu = false },
-                ) {
-                  val formattedSync =
-                    remember(lastSyncedMillis) {
-                      SimpleDateFormat("h:mm a", Locale.US).format(Date(lastSyncedMillis))
-                    }
-                  Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
-                    Text(
-                      text = userDisplayName.ifBlank { "Google Account" },
-                      style = MaterialTheme.typography.titleSmall,
-                      fontWeight = FontWeight.SemiBold,
-                    )
-                    if (userEmail.isNotBlank()) {
-                      Text(
-                        text = userEmail,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                      )
-                    }
-                    Text(
-                      text = "Synced at $formattedSync",
-                      style = MaterialTheme.typography.labelSmall,
-                      color = MaterialTheme.colorScheme.primary,
-                    )
-                  }
-                  HorizontalDivider()
-                  DropdownMenuItem(
-                    text = {
-                      Text(
-                        if (data.members.firstOrNull { it.linkedUid == data.currentUserId }?.avatarBase64.isNullOrBlank())
-                          "Add profile photo" else "Change profile photo"
-                      )
-                    },
-                    leadingIcon = { Icon(Icons.Filled.AccountCircle, contentDescription = null) },
-                    modifier = Modifier.testTag("profile_photo_menu_item"),
-                    onClick = {
-                      showAccountMenu = false
-                      profilePhotoLauncher.launch("image/*")
-                    },
-                  )
-                  if (!data.members.firstOrNull { it.linkedUid == data.currentUserId }?.avatarBase64.isNullOrBlank()) {
-                    DropdownMenuItem(
-                      text = { Text("Remove profile photo") },
-                      leadingIcon = { Icon(Icons.Filled.Close, contentDescription = null) },
-                      onClick = {
-                        showAccountMenu = false
-                        viewModel.updateMyProfilePhoto(null)
-                      },
-                    )
-                  }
-                  HorizontalDivider()
-                  DropdownMenuItem(
-                    text = { Text(stringResource(R.string.sign_out)) },
-                    leadingIcon = {
-                      Icon(
-                        imageVector = Icons.AutoMirrored.Filled.Logout,
-                        contentDescription = null,
-                      )
-                    },
-                    onClick = {
-                      showAccountMenu = false
-                      onSignOut()
-                    },
                   )
                 }
               }
             },
           )
+          GlassDivider()
+          val availableRelease =
+            when (appUpdateState) {
+              is AppUpdateUiState.UpdateAvailable -> appUpdateState.release
+              is AppUpdateUiState.ReadyToInstall -> appUpdateState.release
+              else -> null
+            }
+          if (availableRelease != null && !updateBannerDismissed) {
+            Row(
+              modifier =
+                Modifier
+                  .fillMaxWidth()
+                  .padding(horizontal = 16.dp, vertical = 6.dp),
+              horizontalArrangement = Arrangement.Center,
+            ) {
+              LiquidGlassPill(
+                onClick = onOpenProfile,
+                tint = MaterialTheme.colorScheme.primary,
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                modifier = Modifier.testTag("update_available_banner"),
+              ) {
+                Icon(
+                  imageVector = Icons.Filled.SystemUpdate,
+                  contentDescription = null,
+                  tint = MaterialTheme.colorScheme.primary,
+                  modifier = Modifier.size(16.dp),
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                  text = "Update ${availableRelease.tagName} available • Tap to update",
+                  style = MaterialTheme.typography.labelMedium,
+                  fontWeight = FontWeight.SemiBold,
+                  modifier = Modifier.weight(1f, fill = false),
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Icon(
+                  imageVector = Icons.Filled.Close,
+                  contentDescription = "Dismiss update banner",
+                  modifier =
+                    Modifier
+                      .size(16.dp)
+                      .clickable { updateBannerDismissed = true },
+                )
+              }
+            }
+          }
           if (isBusy) {
             LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
           }
@@ -552,24 +634,22 @@ private fun MessDashboardContent(
       },
       bottomBar = {
         if (!isWideLayout) {
-          NavigationBar(
-            windowInsets = WindowInsets.navigationBars,
-          ) {
-            navItems.forEach { item ->
-              val label = stringResource(item.labelRes)
-              NavigationBarItem(
-                selected = selectedTab == item.tab,
-                onClick = { viewModel.selectTab(item.tab) },
-                icon = { Icon(item.icon, contentDescription = label) },
-                label = { Text(label) },
-                modifier = Modifier.testTag(item.testTag),
-              )
-            }
-          }
+          LiquidGlassFloatingNavBar(
+            items =
+              navItems.map { item ->
+                LiquidNavItem(
+                  label = stringResource(item.labelRes),
+                  icon = item.icon,
+                  selected = selectedTab == item.tab,
+                  testTag = item.testTag,
+                  onClick = { viewModel.selectTab(item.tab) },
+                )
+              },
+          )
         }
       },
       floatingActionButton = {
-        if (selectedTab == MessTab.EXPENSES && !isCycleClosed) {
+        if (selectedTab == MessTab.EXPENSES && !isCycleClosed && canEdit) {
           ExtendedFloatingActionButton(
             onClick = { addTxSheetType = TransactionType.BAZAAR },
             icon = { Icon(Icons.Filled.Add, contentDescription = null) },
@@ -579,13 +659,17 @@ private fun MessDashboardContent(
         }
       },
       snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
-      containerColor = MaterialTheme.colorScheme.background,
+      containerColor = Color.Transparent,
     ) { innerPadding ->
       Row(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
         if (isWideLayout) {
           NavigationRail(
-            modifier = Modifier.fillMaxHeight(),
-            containerColor = MaterialTheme.colorScheme.surface,
+            modifier =
+              Modifier
+                .fillMaxHeight()
+                .background(glassFillBrush(isDark = isDark, emphasized = false))
+                .border(1.dp, glassSpecularBorderBrush(isDark = isDark)),
+            containerColor = Color.Transparent,
           ) {
             Spacer(modifier = Modifier.height(12.dp))
             navItems.forEach { item ->
@@ -653,8 +737,7 @@ private fun MessDashboardContent(
             MessTab.LEDGER -> {
               LedgerScreen(
                 data = data,
-                isManager = data.activeGroup.ownerUid == data.currentUserId &&
-                  data.members.any { it.linkedUid == data.currentUserId && it.role == "MANAGER" },
+                isManager = isManager,
                 onUnlockCycle = viewModel::unlockCycle,
                 onResetGroupData = viewModel::resetGroupData,
                 onSettleMember = viewModel::settleMemberBalance,
@@ -676,6 +759,7 @@ private fun MessDashboardContent(
                 },
                 onSendReminder = { standing -> pendingReminderStanding = standing },
                 onCopiedCode = { msg -> viewModel.showSnackbar(msg) },
+                onRegenerateInviteCode = viewModel::regenerateInviteCode,
               )
             }
           }
@@ -782,7 +866,7 @@ private fun MessDashboardContent(
     )
   }
 
-  if (showGroupSettings) {
+  if (showGroupSettings && isManager) {
     GroupSettingsDialog(
       group = data.activeGroup,
       onDismiss = { showGroupSettings = false },

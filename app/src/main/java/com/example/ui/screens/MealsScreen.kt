@@ -17,7 +17,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
@@ -50,6 +49,7 @@ import com.example.data.model.MealEntry
 import com.example.data.model.MessMember
 import com.example.domain.MessCalculator
 import com.example.ui.MessDashboardData
+import com.example.ui.theme.LiquidGlassSurfaceCard
 import com.example.ui.theme.TabularNumberStyle
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
@@ -73,6 +73,9 @@ fun MealsScreen(
   val selectedDate = LocalDate.ofEpochDay(selectedDateEpochDay)
   val todayEpochDay = LocalDate.now().toEpochDay()
   val isClosed = data.activeCycle?.status == CycleStatus.CLOSED.name
+  val canEdit =
+    if (data.activeGroup.editPermissionsInitialized) data.currentUserId in data.activeGroup.editorUids
+    else data.currentUserId in data.activeGroup.memberUids
 
   val mealsForDate =
     data.cycleMeals.filter { it.dateEpochDay == selectedDateEpochDay }.associateBy { it.memberId }
@@ -91,9 +94,9 @@ fun MealsScreen(
   ) {
     // 1. Date Header & Day Total
     item {
-      Card(
-        shape = RoundedCornerShape(20.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+      LiquidGlassSurfaceCard(
+        shape = RoundedCornerShape(22.dp),
+        emphasized = true,
       ) {
         Column(
           modifier = Modifier.padding(16.dp),
@@ -190,7 +193,7 @@ fun MealsScreen(
             }
           }
 
-          if (!isClosed && data.members.isNotEmpty()) {
+          if (!isClosed && canEdit && data.members.isNotEmpty()) {
             Row(
               modifier = Modifier.fillMaxWidth(),
               horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -249,7 +252,7 @@ fun MealsScreen(
           member = member,
           entry = entry,
           updatedByName = updatedByName,
-          isReadOnly = isClosed || member.isRemoved,
+          isReadOnly = isClosed || !canEdit || member.isRemoved,
           onUpdate = { l, d, g ->
             onUpdateMeal(member.id, selectedDateEpochDay, l, d, g)
           },
@@ -269,10 +272,9 @@ private fun MemberMealCard(
 ) {
   val total = entry.totalMeals()
 
-  Card(
+  LiquidGlassSurfaceCard(
     modifier = Modifier.fillMaxWidth(),
-    shape = RoundedCornerShape(18.dp),
-    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+    shape = RoundedCornerShape(20.dp),
   ) {
     Column(
       modifier = Modifier.padding(16.dp),
@@ -288,19 +290,11 @@ private fun MemberMealCard(
           horizontalArrangement = Arrangement.spacedBy(10.dp),
           modifier = Modifier.weight(1f),
         ) {
-          Box(
-            modifier =
-              Modifier.size(34.dp)
-                .clip(CircleShape)
-                .background(MaterialTheme.colorScheme.primaryContainer),
-            contentAlignment = Alignment.Center,
-          ) {
-            Text(
-              text = member.name.take(1).uppercase(),
-              style = MaterialTheme.typography.titleSmall,
-              color = MaterialTheme.colorScheme.onPrimaryContainer,
-            )
-          }
+          MemberAvatar(
+            name = member.name,
+            photoBase64 = member.avatarBase64,
+            size = 36.dp,
+          )
           Column {
             Text(
               text = member.name,

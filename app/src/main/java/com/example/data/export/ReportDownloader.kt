@@ -187,6 +187,29 @@ object ReportDownloader {
     return baos.toByteArray()
   }
 
+  internal fun sanitizeCsvCell(cell: Any): String {
+    val raw = cell.toString()
+    val neutralized =
+      if (cell !is Number && raw.isNotEmpty() &&
+        (raw[0] in charArrayOf('=', '+', '-', '@', '\t', '\r') ||
+          raw.trimStart().firstOrNull() in charArrayOf('=', '+', '-', '@'))
+      ) {
+        "'$raw"
+      } else {
+        raw
+      }
+    return if (
+      neutralized.contains(',') ||
+        neutralized.contains('"') ||
+        neutralized.contains('\n') ||
+        neutralized.contains('\r')
+    ) {
+      "\"${neutralized.replace("\"", "\"\"")}\""
+    } else {
+      neutralized
+    }
+  }
+
   private fun buildCsvString(
     group: MessGroup,
     summary: CycleSummary,
@@ -201,16 +224,7 @@ object ReportDownloader {
     val sb = StringBuilder()
 
     fun row(vararg cells: Any) {
-      sb.append(
-        cells.joinToString(",") { cell ->
-          val raw = cell.toString()
-          if (raw.contains(',') || raw.contains('"') || raw.contains('\n')) {
-            "\"${raw.replace("\"", "\"\"")}\""
-          } else {
-            raw
-          }
-        }
-      ).append('\n')
+      sb.append(cells.joinToString(",", transform = ::sanitizeCsvCell)).append('\n')
     }
 
     row("[MESS EXPENSE REPORT]")

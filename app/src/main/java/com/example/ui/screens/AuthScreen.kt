@@ -7,21 +7,26 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CloudSync
@@ -31,19 +36,19 @@ import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Scaffold
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -53,6 +58,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -61,15 +67,35 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.auth.GoogleSignInOutcome
+import com.example.auth.LoginCheckResult
+import com.example.auth.LoginThrottlePolicy
+import com.example.auth.LoginThrottlePreferences
+import com.example.auth.attemptAutoSignIn
+import com.example.auth.findActivity
+import com.example.auth.signInOrSwitchWithGoogle
+import com.example.ui.theme.GlassDivider
+import com.example.ui.theme.LiquidGlassBackdrop
+import com.example.ui.theme.LiquidGlassCard
+import com.example.ui.theme.LiquidGlassPill
+import com.example.ui.theme.glassSpecularBorderBrush
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseNetworkException
+import com.google.firebase.FirebaseTooManyRequestsException
+import com.google.firebase.auth.FirebaseAuthException
+import com.google.firebase.auth.FirebaseAuthInvalidCredentialsException
+import com.google.firebase.auth.FirebaseAuthInvalidUserException
+import com.google.firebase.auth.FirebaseAuthUserCollisionException
+import com.google.firebase.auth.FirebaseAuthWeakPasswordException
 import com.google.firebase.auth.auth
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
@@ -77,16 +103,53 @@ import kotlinx.coroutines.withContext
 @Composable
 fun AuthScreen(
   onAuthSuccess: () -> Unit,
+  loginThrottlePreferences: LoginThrottlePreferences? = null,
 ) {
   val context = LocalContext.current
   val scope = rememberCoroutineScope()
+  val throttle = remember(context, loginThrottlePreferences) {
+    loginThrottlePreferences ?: LoginThrottlePreferences(context.applicationContext)
+  }
   var isLoading by remember { mutableStateOf(false) }
+  var isGoogleLoading by remember { mutableStateOf(false) }
   var isCreatingAccount by remember { mutableStateOf(false) }
   var email by remember { mutableStateOf("") }
   var password by remember { mutableStateOf("") }
   var passwordVisible by remember { mutableStateOf(false) }
   var errorMessage by remember { mutableStateOf<String?>(null) }
   var statusMessage by remember { mutableStateOf<String?>(null) }
+  var throttleCheck by remember { mutableStateOf<LoginCheckResult>(LoginCheckResult.Allowed) }
+  var throttleRefreshTick by remember { mutableIntStateOf(0) }
+
+  LaunchedEffect(Unit) {
+    if (context.findActivity() != null) {
+      runCatching {
+        attemptAutoSignIn(
+          context = context,
+          onAuthSuccess = onAuthSuccess,
+          onUnauthenticated = {},
+        )
+      }
+    }
+  }
+
+  LaunchedEffect(email, isCreatingAccount, throttleRefreshTick) {
+    val cleanEmailInput = email.trim()
+    if (cleanEmailInput.isBlank()) {
+      throttleCheck = LoginCheckResult.Allowed
+    } else {
+      suspend fun currentGate(): LoginCheckResult =
+        if (isCreatingAccount) throttle.checkSignUp(cleanEmailInput)
+        else throttle.checkSignIn(cleanEmailInput)
+      var current = currentGate()
+      throttleCheck = current
+      while (current !is LoginCheckResult.Allowed) {
+        delay(1000L)
+        current = currentGate()
+        throttleCheck = current
+      }
+    }
+  }
 
   val heroBitmap by
     produceState<ImageBitmap?>(initialValue = null, context) {
@@ -98,162 +161,517 @@ fun AuthScreen(
       }
     }
 
-  Scaffold(containerColor = MaterialTheme.colorScheme.background) { innerPadding ->
+  val busy = isLoading || isGoogleLoading
+
+  LiquidGlassBackdrop(modifier = Modifier.fillMaxSize()) {
     Box(
-      modifier = Modifier.fillMaxSize()
-        .background(Brush.verticalGradient(listOf(
-          MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f),
-          MaterialTheme.colorScheme.background,
-        )))
-        .padding(innerPadding),
+      modifier =
+        Modifier
+          .fillMaxSize()
+          .statusBarsPadding()
+          .navigationBarsPadding(),
       contentAlignment = Alignment.Center,
     ) {
       Column(
-        modifier = Modifier.fillMaxWidth().widthIn(max = 520.dp)
-          .verticalScroll(rememberScrollState()).padding(24.dp),
+        modifier =
+          Modifier
+            .fillMaxWidth()
+            .widthIn(max = 520.dp)
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp, vertical = 20.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(20.dp),
+        verticalArrangement = Arrangement.spacedBy(18.dp),
       ) {
-        Card(
-          modifier = Modifier.fillMaxWidth().height(190.dp),
-          shape = RoundedCornerShape(24.dp),
-          elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
-          colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
+        // Hero Liquid Glass Showcase
+        LiquidGlassCard(
+          modifier = Modifier.fillMaxWidth(),
+          cornerRadius = 28.dp,
+          contentPadding = PaddingValues(0.dp),
+          emphasized = true,
         ) {
           Box(
-            modifier = Modifier.fillMaxSize().background(Brush.linearGradient(listOf(
-              MaterialTheme.colorScheme.primary.copy(alpha = 0.22f),
-              MaterialTheme.colorScheme.primaryContainer,
-            ))),
+            modifier =
+              Modifier
+                .fillMaxWidth()
+                .height(176.dp)
+                .background(
+                  Brush.linearGradient(
+                    listOf(
+                      MaterialTheme.colorScheme.primary.copy(alpha = 0.22f),
+                      MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
+                    )
+                  )
+                ),
             contentAlignment = Alignment.Center,
           ) {
-            Icon(Icons.Filled.Restaurant, contentDescription = null,
-              tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.45f), modifier = Modifier.size(48.dp))
+            Icon(
+              Icons.Filled.Restaurant,
+              contentDescription = null,
+              tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.45f),
+              modifier = Modifier.size(48.dp),
+            )
             val loadedBitmap = heroBitmap
-            androidx.compose.animation.AnimatedVisibility(visible = loadedBitmap != null, enter = fadeIn(tween(220)), modifier = Modifier.fillMaxSize()) {
-              if (loadedBitmap != null) Image(bitmap = loadedBitmap,
-                contentDescription = "Food Expenses shared kitchen ledger illustration",
-                modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+            AnimatedVisibility(
+              visible = loadedBitmap != null,
+              enter = fadeIn(tween(220)),
+              modifier = Modifier.fillMaxSize(),
+            ) {
+              if (loadedBitmap != null) {
+                Image(
+                  bitmap = loadedBitmap,
+                  contentDescription = "Food Expenses shared kitchen ledger illustration",
+                  modifier = Modifier.fillMaxSize(),
+                  contentScale = ContentScale.Crop,
+                )
+              }
             }
           }
-        }
-
-        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-          Text(stringResource(R.string.app_name), style = MaterialTheme.typography.displaySmall,
-            color = MaterialTheme.colorScheme.onBackground)
-          Text(stringResource(R.string.tagline_subtitle), style = MaterialTheme.typography.bodyLarge,
-            color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-
-        Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp),
-          colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
-          Column(modifier = Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-            FeatureRow(Icons.Filled.Restaurant, "Daily Meal Matrix & Live Rate",
-              "Track lunch, dinner & guests with automatic per-meal rate math.")
-            FeatureRow(Icons.Filled.CloudSync, "Real-Time Roommate Sync",
-              "Invite hostel mates with a 6-character code so everyone sees live balances.")
-            FeatureRow(Icons.Filled.TableChart, "Excel (.xlsx) Backup & Restore",
-              "Export multi-sheet monthly or weekly reports directly to your device.")
-          }
-        }
-
-        Text(if (isCreatingAccount) "Create your account" else "Sign in with email",
-          style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
-        OutlinedTextField(value = email, onValueChange = { email = it; errorMessage = null },
-          modifier = Modifier.fillMaxWidth().testTag("email_field"), label = { Text("Email") },
-          singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email))
-        OutlinedTextField(value = password, onValueChange = { password = it; errorMessage = null },
-          modifier = Modifier.fillMaxWidth().testTag("password_field"), label = { Text("Password") },
-          singleLine = true,
-          visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
-          trailingIcon = {
-            IconButton(onClick = { passwordVisible = !passwordVisible },
-              modifier = Modifier.testTag("password_visibility_toggle")) {
-              Icon(
-                imageVector = if (passwordVisible) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
-                contentDescription = if (passwordVisible) "Hide password" else "Show password",
+          Column(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 16.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+          ) {
+            LiquidGlassPill(contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)) {
+              Text(
+                text = "Hostel & Roommate Ledger",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.primary,
+                fontWeight = FontWeight.SemiBold,
               )
             }
-          },
-          keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password))
-
-        errorMessage?.let {
-          Surface(color = MaterialTheme.colorScheme.errorContainer, shape = RoundedCornerShape(12.dp),
-            modifier = Modifier.fillMaxWidth()) {
-            Text(it, color = MaterialTheme.colorScheme.onErrorContainer,
-              style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(14.dp))
+            Text(
+              text = stringResource(R.string.app_name),
+              style = MaterialTheme.typography.headlineMedium,
+              fontWeight = FontWeight.Bold,
+              color = MaterialTheme.colorScheme.onSurface,
+            )
+            Text(
+              text = stringResource(R.string.tagline_subtitle),
+              style = MaterialTheme.typography.bodyMedium,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
           }
         }
-        statusMessage?.let {
-          Text(it, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodyMedium)
-        }
 
-        Button(
-          onClick = {
-            val cleanEmail = email.trim()
-            when {
-              cleanEmail.isBlank() -> errorMessage = "Enter your email address."
-              !android.util.Patterns.EMAIL_ADDRESS.matcher(cleanEmail).matches() -> errorMessage = "Enter a valid email address."
-              password.isBlank() -> errorMessage = "Enter your password."
-              isCreatingAccount && password.length < 6 -> errorMessage = "Use a password with at least 6 characters."
-              else -> {
-                isLoading = true
-                errorMessage = null
-                statusMessage = null
-                scope.launch {
-                  try {
-                    if (isCreatingAccount) {
-                      Firebase.auth.createUserWithEmailAndPassword(cleanEmail, password).await()
-                    } else {
-                      Firebase.auth.signInWithEmailAndPassword(cleanEmail, password).await()
+        // Primary Sign-In Card (Gmail primary + Email/Password fallback)
+        LiquidGlassCard(
+          modifier = Modifier.fillMaxWidth(),
+          cornerRadius = 26.dp,
+          contentPadding = PaddingValues(20.dp),
+          emphasized = true,
+        ) {
+          Text(
+            text = "Sign in to continue",
+            style = MaterialTheme.typography.titleLarge,
+            fontWeight = FontWeight.Bold,
+          )
+          Text(
+            text = "Use your Gmail account for instant sync, or sign in with email & password.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(top = 4.dp),
+          )
+
+          Spacer(modifier = Modifier.height(14.dp))
+
+          // Primary Google / Gmail Sign-In
+          Button(
+            onClick = {
+              isGoogleLoading = true
+              errorMessage = null
+              statusMessage = null
+              scope.launch {
+                try {
+                  when (val outcome = signInOrSwitchWithGoogle(context)) {
+                    is GoogleSignInOutcome.SignedIn -> onAuthSuccess()
+                    GoogleSignInOutcome.Cancelled -> Unit
+                    is GoogleSignInOutcome.Failed -> errorMessage = outcome.message
+                  }
+                } finally {
+                  isGoogleLoading = false
+                }
+              }
+            },
+            enabled = !busy,
+            modifier = Modifier.fillMaxWidth().height(54.dp).testTag("google_sign_in_button"),
+            shape = RoundedCornerShape(18.dp),
+            colors =
+              ButtonDefaults.buttonColors(
+                containerColor = MaterialTheme.colorScheme.primary,
+                contentColor = MaterialTheme.colorScheme.onPrimary,
+              ),
+          ) {
+            if (isGoogleLoading) {
+              CircularProgressIndicator(
+                modifier = Modifier.size(20.dp),
+                strokeWidth = 2.4.dp,
+                color = MaterialTheme.colorScheme.onPrimary,
+              )
+              Spacer(modifier = Modifier.width(10.dp))
+              Text("Connecting Gmail…", style = MaterialTheme.typography.titleSmall)
+            } else {
+              Box(
+                modifier =
+                  Modifier
+                    .size(26.dp)
+                    .clip(CircleShape)
+                    .background(Color.White)
+                    .border(1.dp, glassSpecularBorderBrush(), CircleShape),
+                contentAlignment = Alignment.Center,
+              ) {
+                Text(
+                  text = "G",
+                  color = Color(0xFF0F5A8A),
+                  style = MaterialTheme.typography.labelLarge,
+                  fontWeight = FontWeight.ExtraBold,
+                )
+              }
+              Spacer(modifier = Modifier.width(10.dp))
+              Text(
+                text = "Continue with Gmail",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+              )
+            }
+          }
+
+          Spacer(modifier = Modifier.height(16.dp))
+
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+          ) {
+            GlassDivider(modifier = Modifier.weight(1f))
+            Text(
+              text = if (isCreatingAccount) "or create with email" else "or use email",
+              style = MaterialTheme.typography.labelMedium,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            GlassDivider(modifier = Modifier.weight(1f))
+          }
+
+          Spacer(modifier = Modifier.height(14.dp))
+
+          OutlinedTextField(
+            value = email,
+            onValueChange = { email = it; errorMessage = null },
+            modifier = Modifier.fillMaxWidth().testTag("email_field"),
+            label = { Text("Email") },
+            singleLine = true,
+            enabled = !busy,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+          )
+
+          Spacer(modifier = Modifier.height(10.dp))
+
+          OutlinedTextField(
+            value = password,
+            onValueChange = { password = it; errorMessage = null },
+            modifier = Modifier.fillMaxWidth().testTag("password_field"),
+            label = { Text("Password") },
+            singleLine = true,
+            enabled = !busy,
+            visualTransformation =
+              if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
+            trailingIcon = {
+              IconButton(
+                onClick = { passwordVisible = !passwordVisible },
+                modifier = Modifier.testTag("password_visibility_toggle"),
+              ) {
+                Icon(
+                  imageVector =
+                    if (passwordVisible) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                  contentDescription = if (passwordVisible) "Hide password" else "Show password",
+                )
+              }
+            },
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+          )
+
+          Spacer(modifier = Modifier.height(12.dp))
+
+          when (val gate = throttleCheck) {
+            is LoginCheckResult.Locked -> {
+              Surface(
+                color = MaterialTheme.colorScheme.errorContainer,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth().testTag("auth_throttle_banner"),
+              ) {
+                Text(
+                  text =
+                    "Too many failed attempts (${LoginThrottlePolicy.MAX_FAILED_ATTEMPTS}). Try again in ${LoginThrottlePolicy.formatRemainingDuration(gate.remainingMillis)}.",
+                  color = MaterialTheme.colorScheme.onErrorContainer,
+                  style = MaterialTheme.typography.bodyMedium,
+                  modifier = Modifier.padding(14.dp),
+                )
+              }
+              Spacer(modifier = Modifier.height(10.dp))
+            }
+            is LoginCheckResult.Throttled -> {
+              Surface(
+                color = MaterialTheme.colorScheme.secondaryContainer,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth().testTag("auth_throttle_banner"),
+              ) {
+                Text(
+                  text =
+                    "Too many attempts. Please wait ${LoginThrottlePolicy.formatRemainingDuration(gate.remainingMillis)} before trying again.",
+                  color = MaterialTheme.colorScheme.onSecondaryContainer,
+                  style = MaterialTheme.typography.bodyMedium,
+                  modifier = Modifier.padding(14.dp),
+                )
+              }
+              Spacer(modifier = Modifier.height(10.dp))
+            }
+            LoginCheckResult.Allowed -> Unit
+          }
+
+          errorMessage?.let {
+            Surface(
+              color = MaterialTheme.colorScheme.errorContainer,
+              shape = RoundedCornerShape(14.dp),
+              modifier = Modifier.fillMaxWidth(),
+            ) {
+              Text(
+                text = it,
+                color = MaterialTheme.colorScheme.onErrorContainer,
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.padding(14.dp),
+              )
+            }
+            Spacer(modifier = Modifier.height(10.dp))
+          }
+
+          statusMessage?.let {
+            Text(
+              text = it,
+              color = MaterialTheme.colorScheme.primary,
+              style = MaterialTheme.typography.bodyMedium,
+              modifier = Modifier.padding(bottom = 10.dp),
+            )
+          }
+
+          OutlinedButton(
+            onClick = {
+              val cleanEmail = email.trim()
+              when {
+                cleanEmail.isBlank() -> errorMessage = "Enter your email address."
+                !android.util.Patterns.EMAIL_ADDRESS.matcher(cleanEmail).matches() ->
+                  errorMessage = "Enter a valid email address."
+                password.isBlank() -> errorMessage = "Enter your password."
+                isCreatingAccount && password.length < 6 ->
+                  errorMessage = "Use a password with at least 6 characters."
+                else -> {
+                  isLoading = true
+                  errorMessage = null
+                  statusMessage = null
+                  scope.launch {
+                    try {
+                      if (isCreatingAccount) {
+                        val gate = throttle.checkSignUp(cleanEmail)
+                        throttleCheck = gate
+                        if (gate !is LoginCheckResult.Allowed) {
+                          errorMessage = null
+                          return@launch
+                        }
+                        Firebase.auth.createUserWithEmailAndPassword(cleanEmail, password).await()
+                        throttle.clearSignUpFailures(cleanEmail)
+                        throttle.clearSignInFailures(cleanEmail)
+                        throttleRefreshTick++
+                        onAuthSuccess()
+                      } else {
+                        val gate = throttle.checkSignIn(cleanEmail)
+                        throttleCheck = gate
+                        if (gate !is LoginCheckResult.Allowed) {
+                          errorMessage = null
+                          return@launch
+                        }
+                        Firebase.auth.signInWithEmailAndPassword(cleanEmail, password).await()
+                        throttle.clearSignInFailures(cleanEmail)
+                        throttleRefreshTick++
+                        onAuthSuccess()
+                      }
+                    } catch (e: CancellationException) {
+                      throw e
+                    } catch (e: Exception) {
+                      if (e is FirebaseNetworkException) {
+                        errorMessage =
+                          "Network error. Check your internet connection and try again."
+                      } else if (
+                        e is FirebaseTooManyRequestsException ||
+                          (e is FirebaseAuthException && e.errorCode == "ERROR_TOO_MANY_REQUESTS")
+                      ) {
+                        if (isCreatingAccount) {
+                          throttle.recordSignUpFailure(cleanEmail, forceLock = true)
+                        } else {
+                          throttle.recordSignInFailure(cleanEmail, forceLock = true)
+                        }
+                        throttleRefreshTick++
+                        errorMessage = null
+                      } else if (isCreatingAccount) {
+                        throttle.recordSignUpFailure(cleanEmail)
+                        throttleRefreshTick++
+                        errorMessage =
+                          when (e) {
+                            is FirebaseAuthWeakPasswordException ->
+                              "Use a stronger password with at least 6 characters."
+                            is FirebaseAuthInvalidCredentialsException ->
+                              "Enter a valid email address."
+                            is FirebaseAuthUserCollisionException ->
+                              "Could not create account with that email. Try signing in or resetting your password."
+                            else -> "Account creation failed. Please try again."
+                          }
+                      } else if (
+                        e is FirebaseAuthInvalidCredentialsException ||
+                          e is FirebaseAuthInvalidUserException ||
+                          e is FirebaseAuthException
+                      ) {
+                        val updated = throttle.recordSignInFailure(cleanEmail)
+                        throttleRefreshTick++
+                        val remainingAttempts =
+                          (LoginThrottlePolicy.MAX_FAILED_ATTEMPTS - updated.failedCount).coerceAtLeast(0)
+                        errorMessage =
+                          if (updated.lockedUntilMillis > 0L) {
+                            null
+                          } else {
+                            "Incorrect email or password. $remainingAttempts ${if (remainingAttempts == 1) "attempt" else "attempts"} remaining before a 15-minute lock."
+                          }
+                      } else {
+                        errorMessage = "Sign in failed. Please try again."
+                      }
+                    } finally {
+                      isLoading = false
                     }
-                    onAuthSuccess()
-                  } catch (e: Exception) {
-                    errorMessage = e.localizedMessage ?: if (isCreatingAccount) "Account creation failed. Please try again." else "Sign in failed. Please check your details."
-                  } finally {
-                    isLoading = false
                   }
                 }
               }
+            },
+            enabled = !busy && throttleCheck is LoginCheckResult.Allowed,
+            modifier = Modifier.fillMaxWidth().height(50.dp).testTag("email_auth_button"),
+            shape = RoundedCornerShape(16.dp),
+          ) {
+            if (isLoading) {
+              CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.2.dp)
+            } else {
+              Text(
+                text = if (isCreatingAccount) "Create account with Email" else "Sign in with Email",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+              )
             }
-          },
-          enabled = !isLoading,
-          modifier = Modifier.fillMaxWidth().height(56.dp).testTag("email_auth_button"),
-          shape = RoundedCornerShape(16.dp),
-        ) {
-          if (isLoading) CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.5.dp)
-          else Text(if (isCreatingAccount) "Create account" else "Sign in", style = MaterialTheme.typography.titleMedium)
-        }
+          }
 
-        if (!isCreatingAccount) {
-          TextButton(onClick = {
-            val cleanEmail = email.trim()
-            if (!android.util.Patterns.EMAIL_ADDRESS.matcher(cleanEmail).matches()) {
-              errorMessage = "Enter your email above, then tap Forgot password."
-              return@TextButton
+          Spacer(modifier = Modifier.height(4.dp))
+
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            if (!isCreatingAccount) {
+              TextButton(
+                onClick = {
+                  val cleanEmail = email.trim()
+                  if (!android.util.Patterns.EMAIL_ADDRESS.matcher(cleanEmail).matches()) {
+                    errorMessage = "Enter your email above, then tap Forgot password."
+                    return@TextButton
+                  }
+                  isLoading = true
+                  errorMessage = null
+                  statusMessage = null
+                  scope.launch {
+                    try {
+                      when (val gate = throttle.checkPasswordReset(cleanEmail)) {
+                        is LoginCheckResult.Locked -> {
+                          errorMessage =
+                            "Account temporarily locked. Try again in ${LoginThrottlePolicy.formatRemainingDuration(gate.remainingMillis)}."
+                          return@launch
+                        }
+                        is LoginCheckResult.Throttled -> {
+                          errorMessage =
+                            "Please wait ${LoginThrottlePolicy.formatRemainingDuration(gate.remainingMillis)} before requesting another reset email."
+                          return@launch
+                        }
+                        LoginCheckResult.Allowed -> Unit
+                      }
+                      throttle.recordPasswordResetRequest(cleanEmail)
+                      Firebase.auth.sendPasswordResetEmail(cleanEmail).await()
+                      statusMessage =
+                        "If an account exists for that email, a password reset email has been sent."
+                    } catch (e: CancellationException) {
+                      throw e
+                    } catch (_: FirebaseAuthInvalidUserException) {
+                      statusMessage =
+                        "If an account exists for that email, a password reset email has been sent."
+                    } catch (_: FirebaseTooManyRequestsException) {
+                      throttle.recordSignInFailure(cleanEmail, forceLock = true)
+                      throttleRefreshTick++
+                      errorMessage = null
+                    } catch (_: FirebaseNetworkException) {
+                      errorMessage =
+                        "Network error. Check your internet connection and try again."
+                    } catch (e: Exception) {
+                      if (e is FirebaseAuthException && e.errorCode == "ERROR_TOO_MANY_REQUESTS") {
+                        throttle.recordSignInFailure(cleanEmail, forceLock = true)
+                        throttleRefreshTick++
+                        errorMessage = null
+                      } else {
+                        errorMessage =
+                          "Could not send the reset email right now. Please try again later."
+                      }
+                    } finally {
+                      isLoading = false
+                    }
+                  }
+                },
+                enabled = !busy,
+                modifier = Modifier.testTag("forgot_password_button"),
+              ) {
+                Text("Forgot password?")
+              }
+            } else {
+              Spacer(modifier = Modifier.width(1.dp))
             }
-            isLoading = true
-            errorMessage = null
-            statusMessage = null
-            scope.launch {
-              try {
-                Firebase.auth.sendPasswordResetEmail(cleanEmail).await()
-                statusMessage = "Password reset email sent. Check your inbox."
-              } catch (e: Exception) {
-                errorMessage = e.localizedMessage ?: "Could not send the reset email. Please try again."
-              } finally { isLoading = false }
+
+            TextButton(
+              onClick = {
+                isCreatingAccount = !isCreatingAccount
+                passwordVisible = false
+                errorMessage = null
+                statusMessage = null
+              },
+              enabled = !busy,
+              modifier = Modifier.testTag("auth_mode_toggle"),
+            ) {
+              Text(if (isCreatingAccount) "Use existing account" else "Create account")
             }
-          }, enabled = !isLoading, modifier = Modifier.testTag("forgot_password_button")) {
-            Text("Forgot password?")
           }
         }
-        TextButton(onClick = {
-          isCreatingAccount = !isCreatingAccount
-          passwordVisible = false
-          errorMessage = null
-          statusMessage = null
-        }, enabled = !isLoading, modifier = Modifier.testTag("auth_mode_toggle")) {
-          Text(if (isCreatingAccount) "Already have an account? Sign in" else "Create a new account")
+
+        // Highlights Glass Card
+        LiquidGlassCard(
+          modifier = Modifier.fillMaxWidth(),
+          cornerRadius = 24.dp,
+          contentPadding = PaddingValues(18.dp),
+        ) {
+          Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            FeatureRow(
+              Icons.Filled.Restaurant,
+              "Daily Meal Matrix & Live Rate",
+              "Track lunch, dinner & guests with automatic per-meal rate math.",
+            )
+            FeatureRow(
+              Icons.Filled.CloudSync,
+              "Real-Time Roommate Sync",
+              "Invite hostel mates with a 6-character code so everyone sees live balances.",
+            )
+            FeatureRow(
+              Icons.Filled.TableChart,
+              "Excel (.xlsx) Backup & Restore",
+              "Export multi-sheet monthly or weekly reports directly to your device.",
+            )
+          }
         }
       }
     }
@@ -272,9 +690,11 @@ private fun FeatureRow(
   ) {
     Box(
       modifier =
-        Modifier.size(38.dp)
+        Modifier
+          .size(38.dp)
           .clip(CircleShape)
-          .background(MaterialTheme.colorScheme.primaryContainer),
+          .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f))
+          .border(1.dp, glassSpecularBorderBrush(), CircleShape),
       contentAlignment = Alignment.Center,
     ) {
       Icon(

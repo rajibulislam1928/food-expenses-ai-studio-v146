@@ -33,4 +33,17 @@ class MemberAvatarTest {
     composeRule.onNodeWithTag("profile_photo_preview_close").performClick()
     composeRule.onAllNodesWithTag("profile_photo_preview_image").assertCountEquals(0)
   }
+
+  @Test
+  fun openPhotoOnTapFalseDoesNotInterceptTopBarTap() {
+    val onePixelPng = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a1WQAAAAASUVORK5CYII="
+    composeRule.setContent {
+      MaterialTheme {
+        MemberAvatar(name = "Ava", photoBase64 = onePixelPng, openPhotoOnTap = false)
+      }
+    }
+
+    composeRule.onNodeWithContentDescription("Ava profile photo").performClick()
+    composeRule.onAllNodesWithTag("profile_photo_preview_image").assertCountEquals(0)
+  }
 }

@@ -2,7 +2,6 @@ package com.example.ui.screens
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,7 +17,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountBalanceWallet
@@ -35,8 +33,6 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -70,11 +66,13 @@ import com.example.domain.MessCalculator
 import com.example.domain.ReminderMessageBuilder
 import com.example.ui.MessDashboardData
 import com.example.ui.MessTab
+import com.example.ui.theme.LiquidGlassSurfaceCard
 import com.example.ui.theme.NegativeCrimson
 import com.example.ui.theme.NegativeCrimsonDark
 import com.example.ui.theme.PositiveEmerald
 import com.example.ui.theme.PositiveEmeraldDark
 import com.example.ui.theme.TabularNumberStyle
+import com.example.ui.theme.isLiquidGlassDarkTheme
 
 @Composable
 fun OverviewScreen(
@@ -90,7 +88,7 @@ fun OverviewScreen(
 ) {
   val currency = data.activeGroup.currencySymbol
   val summary = data.summary
-  val isDark = isSystemInDarkTheme()
+  val isDark = isLiquidGlassDarkTheme()
   val positiveColor = if (isDark) PositiveEmeraldDark else PositiveEmerald
   val negativeColor = if (isDark) NegativeCrimsonDark else NegativeCrimson
   var memberSearchQuery by remember { mutableStateOf("") }
@@ -113,10 +111,11 @@ fun OverviewScreen(
   ) {
     // 1. Hero Live Meal Rate Card
     item {
-      Card(
+      LiquidGlassSurfaceCard(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(24.dp),
-        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+        shape = RoundedCornerShape(28.dp),
+        emphasized = true,
+        elevation = 12.dp,
       ) {
         Box(
           modifier =
@@ -124,10 +123,11 @@ fun OverviewScreen(
               .background(
                 Brush.linearGradient(
                   colors =
-                    listOf(
-                      Color(0xFF0B6E4F),
-                      Color(0xFF064833),
-                    )
+                    if (isDark) {
+                      listOf(Color(0xFF0E3958).copy(alpha = 0.90f), Color(0xFF082034).copy(alpha = 0.85f))
+                    } else {
+                      listOf(Color(0xFF0F5A8A).copy(alpha = 0.92f), Color(0xFF0B3C61).copy(alpha = 0.88f))
+                    }
                 )
               )
               .padding(22.dp)
@@ -360,10 +360,9 @@ fun OverviewScreen(
       }
     } else if (filteredStandings.isEmpty()) {
       item {
-        Card(
+        LiquidGlassSurfaceCard(
           modifier = Modifier.fillMaxWidth(),
-          shape = RoundedCornerShape(16.dp),
-          colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+          shape = RoundedCornerShape(20.dp),
         ) {
           Column(
             modifier = Modifier.fillMaxWidth().padding(20.dp),
@@ -471,10 +470,10 @@ private fun PersonalStandingCard(
   negativeColor: Color,
   modifier: Modifier = Modifier,
 ) {
-  Card(
+  LiquidGlassSurfaceCard(
     modifier = modifier,
-    shape = RoundedCornerShape(20.dp),
-    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+    shape = RoundedCornerShape(22.dp),
+    emphasized = true,
   ) {
     Column(
       modifier = Modifier.padding(18.dp),
@@ -556,10 +555,10 @@ private fun CycleCostBreakdownCard(
   currency: String,
   modifier: Modifier = Modifier,
 ) {
-  Card(
+  LiquidGlassSurfaceCard(
     modifier = modifier,
-    shape = RoundedCornerShape(20.dp),
-    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+    shape = RoundedCornerShape(22.dp),
+    emphasized = true,
   ) {
     Column(
       modifier = Modifier.padding(18.dp),
@@ -621,10 +620,9 @@ private fun MemberStandingPreviewRow(
   val hasNegativeBalance = ReminderMessageBuilder.hasNegativeBalance(standing)
   val balanceColor = if (!hasNegativeBalance) positiveColor else negativeColor
 
-  Card(
+  LiquidGlassSurfaceCard(
     modifier = Modifier.fillMaxWidth().clickable(onClick = onClick),
-    shape = RoundedCornerShape(16.dp),
-    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+    shape = RoundedCornerShape(20.dp),
   ) {
     Column(
       modifier = Modifier.padding(14.dp),
@@ -639,19 +637,11 @@ private fun MemberStandingPreviewRow(
           verticalAlignment = Alignment.CenterVertically,
           horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-          Box(
-            modifier =
-              Modifier.size(34.dp)
-                .clip(CircleShape)
-                .background(MaterialTheme.colorScheme.primaryContainer),
-            contentAlignment = Alignment.Center,
-          ) {
-            Text(
-              text = standing.member.name.take(1).uppercase(),
-              style = MaterialTheme.typography.titleSmall,
-              color = MaterialTheme.colorScheme.onPrimaryContainer,
-            )
-          }
+          MemberAvatar(
+            name = standing.member.name,
+            photoBase64 = standing.member.avatarBase64,
+            size = 36.dp,
+          )
           Column {
             Text(
               text = standing.member.name,
@@ -739,10 +729,9 @@ fun EmptyStateCard(
   title: String,
   message: String,
 ) {
-  Card(
+  LiquidGlassSurfaceCard(
     modifier = Modifier.fillMaxWidth(),
-    shape = RoundedCornerShape(20.dp),
-    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)),
+    shape = RoundedCornerShape(22.dp),
   ) {
     Column(
       modifier = Modifier.fillMaxWidth().padding(28.dp),

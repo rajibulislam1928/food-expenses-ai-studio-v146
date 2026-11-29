@@ -67,6 +67,7 @@ data class MessGroup(
   val memberUids: List<String> = emptyList(),
   val editorUids: List<String> = emptyList(),
   val editPermissionsInitialized: Boolean = false,
+  val blockedUids: List<String> = emptyList(),
   val inviteCode: String = "",
   val currencySymbol: String = "৳",
   val cycleMode: String = CycleMode.MONTHLY.name,

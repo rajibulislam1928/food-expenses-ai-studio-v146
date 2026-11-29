@@ -75,6 +75,7 @@ import com.example.data.model.TransactionType
 import com.example.domain.MessCalculator
 import com.example.ui.MessDashboardData
 import com.example.ui.TxFilter
+import com.example.ui.theme.LiquidGlassSurfaceCard
 import com.example.ui.theme.NegativeCrimson
 import com.example.ui.theme.NegativeCrimsonDark
 import com.example.ui.theme.PositiveEmerald
@@ -96,6 +97,10 @@ fun ExpensesScreen(
 ) {
   val currency = data.activeGroup.currencySymbol
   val isClosed = data.activeCycle?.status == CycleStatus.CLOSED.name
+  val isManager = data.activeGroup.ownerUid == data.currentUserId
+  val canEdit =
+    if (data.activeGroup.editPermissionsInitialized) data.currentUserId in data.activeGroup.editorUids
+    else data.currentUserId in data.activeGroup.memberUids
   val memberById = data.members.associateBy { it.id }
 
   val filteredTx =
@@ -172,7 +177,7 @@ fun ExpensesScreen(
       }
     }
 
-    if (!isClosed) {
+    if (!isClosed && canEdit) {
       item {
         FilledTonalButton(
           onClick = onOpenBulkBazaar,
@@ -215,7 +220,7 @@ fun ExpensesScreen(
             },
           addedByName = addedByName,
           currency = currency,
-          canDelete = !isClosed,
+          canDelete = !isClosed && canEdit && (isManager || tx.createdByUid == data.currentUserId),
           onDelete = { onDeleteTransaction(tx.id) },
         )
       }
@@ -247,10 +252,10 @@ private fun ExpenseCyclePoolBanner(
       else -> stringResource(R.string.expense_banner_body_healthy)
     }
 
-  Card(
+  LiquidGlassSurfaceCard(
     modifier = Modifier.fillMaxWidth().testTag("expense_cycle_pool_banner"),
-    shape = RoundedCornerShape(18.dp),
-    colors = CardDefaults.cardColors(containerColor = containerColor),
+    shape = RoundedCornerShape(20.dp),
+    tint = if (isOverdrawn) contentColor else MaterialTheme.colorScheme.primary,
   ) {
     Column(
       modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 14.dp),
@@ -336,10 +341,9 @@ private fun TransactionRowCard(
     LocalDate.ofEpochDay(tx.dateEpochDay)
       .format(DateTimeFormatter.ofPattern("MMM d, yyyy", Locale.US))
 
-  Card(
+  LiquidGlassSurfaceCard(
     modifier = Modifier.fillMaxWidth(),
-    shape = RoundedCornerShape(16.dp),
-    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+    shape = RoundedCornerShape(20.dp),
   ) {
     Row(
       modifier = Modifier.fillMaxWidth().padding(14.dp),

@@ -31,6 +31,29 @@ service cloud.firestore {
              getAfter(/databases/$(database)/documents/messGroups/$(groupId)).data.ownerUid == request.auth.uid;
     }
 
+    function matchesGroupMembers(groupId, uids) {
+      let groupUids = getAfter(/databases/$(database)/documents/messGroups/$(groupId)).data.memberUids;
+      return uids is list &&
+             uids.size() >= 1 &&
+             uids.size() <= 50 &&
+             uids.size() == groupUids.size() &&
+             uids.hasAll(groupUids) &&
+             groupUids.hasAll(uids);
+    }
+
+    function isCycleOpenForWrites(groupId, cycleId) {
+      let cyclePath = /databases/$(database)/documents/messGroups/$(groupId)/cycles/$(cycleId);
+      return !existsAfter(cyclePath) || getAfter(cyclePath).data.status != 'CLOSED';
+    }
+
+    function isAllowedActiveGroup(groupId) {
+      return groupId == null ||
+             groupId == '' ||
+             (isValidId(groupId) &&
+              existsAfter(/databases/$(database)/documents/messGroups/$(groupId)) &&
+              request.auth.uid in getAfter(/databases/$(database)/documents/messGroups/$(groupId)).data.memberUids);
+    }
+
     function canEditMealsAndExpenses(groupId) {
       let group = getAfter(/databases/$(database)/documents/messGroups/$(groupId)).data;
       return isSignedIn() && (request.auth.uid == group.ownerUid ||
@@ -103,7 +126,7 @@ service cloud.firestore {
 
     function isValidMessGroup(data) {
       return data.keys().hasAll(['name', 'ownerUid', 'memberUids', 'inviteCode', 'currencySymbol', 'cycleMode', 'createdAt', 'updatedAt']) &&
-             data.keys().hasOnly(['name', 'ownerUid', 'memberUids', 'inviteCode', 'currencySymbol', 'cycleMode', 'breakfastWeight', 'weekStartDay', 'customWeekStartEpochDay', 'activeCycleId', 'editorUids', 'editPermissionsInitialized', 'createdAt', 'updatedAt']) &&
+             data.keys().hasOnly(['name', 'ownerUid', 'memberUids', 'inviteCode', 'currencySymbol', 'cycleMode', 'breakfastWeight', 'weekStartDay', 'customWeekStartEpochDay', 'activeCycleId', 'editorUids', 'editPermissionsInitialized', 'blockedUids', 'createdAt', 'updatedAt']) &&
              data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
              isValidId(data.ownerUid) &&
              isValidMemberUidsList(data.memberUids) &&
@@ -116,6 +139,7 @@ service cloud.firestore {
              (!('activeCycleId' in data) || data.activeCycleId == null || (data.activeCycleId is string && data.activeCycleId.size() <= 128)) &&
              (!('editorUids' in data) || (data.editorUids is list && data.editorUids.size() <= 50 && data.memberUids.hasAll(data.editorUids))) &&
              (!('editPermissionsInitialized' in data) || data.editPermissionsInitialized is bool) &&
+             (!('blockedUids' in data) || (data.blockedUids is list && data.blockedUids.size() <= 100 && !data.blockedUids.hasAny(data.memberUids))) &&
              isValidTimestamps(data);
     }
 
@@ -141,7 +165,7 @@ service cloud.firestore {
              isValidMemberUidsList(data.memberUids) &&
              data.name is string && data.name.size() >= 1 && data.name.size() <= 60 &&
              (!('linkedUid' in data) || data.linkedUid == null || (data.linkedUid is string && data.linkedUid.size() <= 128)) &&
-             (!('avatarBase64' in data) || (data.avatarBase64 is string && data.avatarBase64.size() <= 90000)) &&
+             (!('avatarBase64' in data) || (data.avatarBase64 is string && data.avatarBase64.size() <= 90000 && (data.avatarBase64 == '' || data.avatarBase64.matches('^[A-Za-z0-9+/=]+$')))) &&
              data.role in ['MANAGER', 'MEMBER'] &&
              data.isActive is bool &&
              (!('isRemoved' in data) || data.isRemoved is bool) &&
@@ -208,7 +232,8 @@ service cloud.firestore {
       allow create: if isSignedIn() &&
                        isValidId(userId) &&
                        request.auth.uid == userId &&
-                       isValidUserProfile(incoming(), userId);
+                       isValidUserProfile(incoming(), userId) &&
+                       (!('activeGroupId' in incoming()) || isAllowedActiveGroup(incoming().activeGroupId));
 
       allow update: if isSignedIn() &&
                        isValidId(userId) &&
@@ -216,6 +241,9 @@ service cloud.firestore {
                        isValidUserProfile(incoming(), userId) &&
                        incoming().userId == existing().userId &&
                        incoming().createdAt == existing().createdAt &&
+                       (!('activeGroupId' in incoming()) ||
+                        (('activeGroupId' in existing()) && incoming().activeGroupId == existing().activeGroupId) ||
+                        isAllowedActiveGroup(incoming().activeGroupId)) &&
                        incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'activeGroupId', 'updatedAt']);
 
       allow delete: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
@@ -230,7 +258,8 @@ service cloud.firestore {
                        isValidInviteCode(inviteCode) &&
                        isValidMessInvite(incoming(), inviteCode) &&
                        incoming().ownerUid == request.auth.uid &&
-                       getAfter(/databases/$(database)/documents/messGroups/$(incoming().groupId)).data.ownerUid == request.auth.uid;
+                       getAfter(/databases/$(database)/documents/messGroups/$(incoming().groupId)).data.ownerUid == request.auth.uid &&
+                       getAfter(/databases/$(database)/documents/messGroups/$(incoming().groupId)).data.inviteCode == inviteCode;
 
       allow update: if false;
 
@@ -256,17 +285,23 @@ service cloud.firestore {
                        managerAlwaysEnabled(existing(), incoming()) &&
                        isValidMessGroup(incoming()) &&
                        incoming().ownerUid == existing().ownerUid &&
-                       incoming().createdAt == existing().createdAt &&
-                       incoming().inviteCode == existing().inviteCode && (
-                         // Action A: Owner updates group configuration or active cycle
+                       incoming().createdAt == existing().createdAt && (
+                         // Action A: Owner updates group configuration, invite code, blocked list, or active cycle
                          (request.auth.uid == existing().ownerUid &&
                           (existing().ownerUid in incoming().memberUids) &&
-                          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'currencySymbol', 'cycleMode', 'breakfastWeight', 'weekStartDay', 'customWeekStartEpochDay', 'activeCycleId', 'editorUids', 'editPermissionsInitialized', 'updatedAt'])) ||
-                         // Action B: Member switches active cycle
-                         ((request.auth.uid in existing().memberUids) &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'currencySymbol', 'cycleMode', 'breakfastWeight', 'weekStartDay', 'customWeekStartEpochDay', 'activeCycleId', 'editorUids', 'editPermissionsInitialized', 'inviteCode', 'blockedUids', 'updatedAt']) &&
+                          (incoming().inviteCode == existing().inviteCode ||
+                           (existsAfter(/databases/$(database)/documents/messInvites/$(incoming().inviteCode)) &&
+                            getAfter(/databases/$(database)/documents/messInvites/$(incoming().inviteCode)).data.groupId == groupId &&
+                            getAfter(/databases/$(database)/documents/messInvites/$(incoming().inviteCode)).data.ownerUid == request.auth.uid))) ||
+                         // Action B: Authorized editor switches active cycle
+                         (canEditMealsAndExpenses(groupId) &&
+                          incoming().inviteCode == existing().inviteCode &&
                           incoming().diff(existing()).affectedKeys().hasOnly(['activeCycleId', 'updatedAt'])) ||
-                         // Action C: Invited user joins group via valid invite code
+                         // Action C: Invited non-blocked user joins group via valid invite code
                          (!(request.auth.uid in existing().memberUids) &&
+                          (!('blockedUids' in existing()) || !(request.auth.uid in existing().blockedUids)) &&
+                          incoming().inviteCode == existing().inviteCode &&
                           (request.auth.uid in incoming().memberUids) &&
                           incoming().memberUids.hasAll(existing().memberUids) &&
                           incoming().memberUids.size() == existing().memberUids.size() + 1 &&
@@ -282,16 +317,24 @@ service cloud.firestore {
                          // Action D: Non-owner member leaves group
                          (request.auth.uid != existing().ownerUid &&
                           (request.auth.uid in existing().memberUids) &&
+                          incoming().inviteCode == existing().inviteCode &&
                           !(request.auth.uid in incoming().memberUids) &&
                           existing().memberUids.hasAll(incoming().memberUids) &&
                           incoming().memberUids.size() == existing().memberUids.size() - 1 &&
-                          incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'updatedAt'])) ||
+                          incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'editorUids', 'updatedAt']) &&
+                          ((!('editorUids' in existing()) && !('editorUids' in incoming())) ||
+                           (('editorUids' in existing()) && ('editorUids' in incoming()) &&
+                            existing().editorUids.hasAll(incoming().editorUids) &&
+                            !(request.auth.uid in incoming().editorUids) &&
+                            ((request.auth.uid in existing().editorUids && incoming().editorUids.size() == existing().editorUids.size() - 1) ||
+                             (!(request.auth.uid in existing().editorUids) && incoming().editorUids == existing().editorUids))))) ||
                          // Action E: Owner removes exactly one member; the owner remains.
                          (request.auth.uid == existing().ownerUid &&
+                          incoming().inviteCode == existing().inviteCode &&
                           (existing().ownerUid in incoming().memberUids) &&
                           existing().memberUids.hasAll(incoming().memberUids) &&
                           incoming().memberUids.size() == existing().memberUids.size() - 1 &&
-                          incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'editorUids', 'editPermissionsInitialized', 'updatedAt']))
+                          incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'editorUids', 'editPermissionsInitialized', 'blockedUids', 'updatedAt']))
                        );
 
       allow delete: if isSignedIn() && isValidId(groupId) && existing().ownerUid == request.auth.uid;
@@ -308,8 +351,9 @@ service cloud.firestore {
                          isValidId(cycleId) &&
                          isValidMessCycle(incoming(), groupId) &&
                          incoming().createdByUid == request.auth.uid &&
-                         (request.auth.uid in incoming().memberUids) &&
-                         (request.auth.uid in getAfter(/databases/$(database)/documents/messGroups/$(groupId)).data.memberUids);
+                         canEditMealsAndExpenses(groupId) &&
+                         matchesGroupMembers(groupId, incoming().memberUids) &&
+                         (request.auth.uid in incoming().memberUids);
 
         allow update: if isSignedIn() &&
                          isValidId(groupId) &&
@@ -319,16 +363,22 @@ service cloud.firestore {
                          incoming().groupId == existing().groupId &&
                          incoming().createdByUid == existing().createdByUid &&
                          incoming().createdAt == existing().createdAt && (
-                           // Terminal lock: CLOSED cycles only allow memberUids sync
+                           // Terminal lock: CLOSED cycles only allow memberUids sync (or manager reopen)
                            (existing().status == 'CLOSED' &&
                             incoming().status == 'ACTIVE' &&
                             isGroupManager(groupId) &&
+                            (incoming().memberUids == existing().memberUids || matchesGroupMembers(groupId, incoming().memberUids)) &&
                             incoming().diff(existing()).affectedKeys().hasOnly(['status', 'memberUids', 'updatedAt'])) ||
                            (existing().status == 'CLOSED' &&
                             incoming().status == 'CLOSED' &&
+                            matchesGroupMembers(groupId, incoming().memberUids) &&
                             incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'updatedAt'])) ||
                            (existing().status != 'CLOSED' &&
-                            incoming().diff(existing()).affectedKeys().hasOnly(['label', 'cycleType', 'startDateEpochDay', 'endDateEpochDay', 'status', 'memberUids', 'updatedAt']))
+                            ((matchesGroupMembers(groupId, incoming().memberUids) &&
+                              incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'updatedAt'])) ||
+                             (canEditMealsAndExpenses(groupId) &&
+                              (incoming().memberUids == existing().memberUids || matchesGroupMembers(groupId, incoming().memberUids)) &&
+                              incoming().diff(existing()).affectedKeys().hasOnly(['label', 'cycleType', 'startDateEpochDay', 'endDateEpochDay', 'status', 'memberUids', 'updatedAt']))))
                          );
 
         allow delete: if isSignedIn() &&
@@ -349,7 +399,7 @@ service cloud.firestore {
                          isValidId(groupId) &&
                          isValidId(memberId) &&
                          isValidMessMember(incoming(), groupId) &&
-                         incoming().memberUids == getAfter(/databases/$(database)/documents/messGroups/$(groupId)).data.memberUids &&
+                         matchesGroupMembers(groupId, incoming().memberUids) &&
                          (
                            // The manager may create managed/offline rows, including in the atomic group-creation batch.
                            getAfter(/databases/$(database)/documents/messGroups/$(groupId)).data.ownerUid == request.auth.uid ||
@@ -358,8 +408,7 @@ service cloud.firestore {
                             incoming().role == 'MEMBER' &&
                             incoming().isActive == true &&
                             (!('isRemoved' in incoming()) || incoming().isRemoved == false) &&
-                            request.auth.uid in incoming().memberUids &&
-                            request.auth.uid in getAfter(/databases/$(database)/documents/messGroups/$(groupId)).data.memberUids)
+                            request.auth.uid in incoming().memberUids)
                          );
 
         allow update: if isSignedIn() &&
@@ -372,12 +421,16 @@ service cloud.firestore {
                          incoming().createdAt == existing().createdAt &&
                          (
                            (isGroupManager(groupId) &&
+                            (incoming().memberUids == existing().memberUids || matchesGroupMembers(groupId, incoming().memberUids)) &&
+                            (!('linkedUid' in incoming()) || incoming().linkedUid == '' ||
+                             (('linkedUid' in existing()) && incoming().linkedUid == existing().linkedUid) ||
+                             (incoming().linkedUid in getAfter(/databases/$(database)/documents/messGroups/$(groupId)).data.memberUids)) &&
                             incoming().diff(existing()).affectedKeys().hasOnly(['name', 'linkedUid', 'role', 'isActive', 'isRemoved', 'canEditMealsAndExpenses', 'memberUids', 'updatedAt']) &&
                             (!('isRemoved' in incoming()) || !incoming().isRemoved || (!incoming().isActive && incoming().linkedUid == '' &&
-                              incoming().memberUids == getAfter(/databases/$(database)/documents/messGroups/$(groupId)).data.memberUids))) ||
+                              matchesGroupMembers(groupId, incoming().memberUids)))) ||
                            (request.auth.uid == existing().linkedUid &&
                             incoming().linkedUid == existing().linkedUid &&
-                            incoming().diff(existing()).affectedKeys().hasOnly(['avatarBase64', 'updatedAt']))
+                            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'avatarBase64', 'updatedAt']))
                          );
 
         allow delete: if isSignedIn() &&
@@ -400,8 +453,9 @@ service cloud.firestore {
                          isValidMealEntry(incoming(), groupId) &&
                          incoming().updatedByUid == request.auth.uid &&
                          canEditMealsAndExpenses(groupId) &&
-                         (request.auth.uid in incoming().memberUids) &&
-                         (request.auth.uid in getAfter(/databases/$(database)/documents/messGroups/$(groupId)).data.memberUids);
+                         matchesGroupMembers(groupId, incoming().memberUids) &&
+                         isCycleOpenForWrites(groupId, incoming().cycleId) &&
+                         (request.auth.uid in incoming().memberUids);
 
         allow update: if isSignedIn() &&
                          isValidId(groupId) &&
@@ -412,12 +466,19 @@ service cloud.firestore {
                          incoming().cycleId == existing().cycleId &&
                          incoming().memberId == existing().memberId &&
                          incoming().dateEpochDay == existing().dateEpochDay &&
-                         incoming().createdAt == existing().createdAt &&
-                         incoming().updatedByUid == request.auth.uid &&
-                         canEditMealsAndExpenses(groupId) &&
-                         incoming().diff(existing()).affectedKeys().hasOnly(['breakfast', 'lunch', 'dinner', 'guestMeals', 'updatedByUid', 'memberUids', 'updatedAt']);
+                         incoming().createdAt == existing().createdAt && (
+                           (matchesGroupMembers(groupId, incoming().memberUids) &&
+                            incoming().updatedByUid == existing().updatedByUid &&
+                            incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'updatedAt'])) ||
+                           (canEditMealsAndExpenses(groupId) &&
+                            isCycleOpenForWrites(groupId, existing().cycleId) &&
+                            incoming().updatedByUid == request.auth.uid &&
+                            (incoming().memberUids == existing().memberUids || matchesGroupMembers(groupId, incoming().memberUids)) &&
+                            incoming().diff(existing()).affectedKeys().hasOnly(['breakfast', 'lunch', 'dinner', 'guestMeals', 'updatedByUid', 'memberUids', 'updatedAt']))
+                         );
 
         allow delete: if isSignedIn() && isValidId(groupId) && isValidId(entryId) && isGroupMember(groupId) &&
+                         isCycleOpenForWrites(groupId, existing().cycleId) &&
                          (canEditMealsAndExpenses(groupId) && (isGroupManager(groupId) || existing().updatedByUid == request.auth.uid));
       }
 
@@ -434,8 +495,9 @@ service cloud.firestore {
                          isValidMessTransaction(incoming(), groupId) &&
                          incoming().createdByUid == request.auth.uid &&
                          canEditMealsAndExpenses(groupId) &&
-                         (request.auth.uid in incoming().memberUids) &&
-                         (request.auth.uid in getAfter(/databases/$(database)/documents/messGroups/$(groupId)).data.memberUids);
+                         matchesGroupMembers(groupId, incoming().memberUids) &&
+                         isCycleOpenForWrites(groupId, incoming().cycleId) &&
+                         (request.auth.uid in incoming().memberUids);
 
         allow update: if isSignedIn() &&
                          isValidId(groupId) &&
@@ -445,11 +507,18 @@ service cloud.firestore {
                          incoming().groupId == existing().groupId &&
                          incoming().cycleId == existing().cycleId &&
                          incoming().createdByUid == existing().createdByUid &&
-                         incoming().createdAt == existing().createdAt &&
-                         canEditMealsAndExpenses(groupId) &&
-                         incoming().diff(existing()).affectedKeys().hasOnly(['type', 'title', 'notes', 'amount', 'paidByMemberId', 'dateEpochDay', 'memberUids', 'updatedAt']);
+                         incoming().createdAt == existing().createdAt && (
+                           (matchesGroupMembers(groupId, incoming().memberUids) &&
+                            incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'updatedAt'])) ||
+                           (canEditMealsAndExpenses(groupId) &&
+                            (isGroupManager(groupId) || existing().createdByUid == request.auth.uid) &&
+                            isCycleOpenForWrites(groupId, existing().cycleId) &&
+                            (incoming().memberUids == existing().memberUids || matchesGroupMembers(groupId, incoming().memberUids)) &&
+                            incoming().diff(existing()).affectedKeys().hasOnly(['type', 'title', 'notes', 'amount', 'paidByMemberId', 'dateEpochDay', 'memberUids', 'updatedAt']))
+                         );
 
         allow delete: if isSignedIn() && isValidId(groupId) && isValidId(txId) && isGroupMember(groupId) &&
+                         isCycleOpenForWrites(groupId, existing().cycleId) &&
                          (canEditMealsAndExpenses(groupId) && (isGroupManager(groupId) || existing().createdByUid == request.auth.uid));
       }
 
@@ -466,14 +535,16 @@ service cloud.firestore {
                          isValidMessActivityLog(incoming(), groupId) &&
                          incoming().actorUid == request.auth.uid &&
                          canEditMealsAndExpenses(groupId) &&
-                         (request.auth.uid in incoming().memberUids) &&
-                         (request.auth.uid in getAfter(/databases/$(database)/documents/messGroups/$(groupId)).data.memberUids);
+                         matchesGroupMembers(groupId, incoming().memberUids) &&
+                         isCycleOpenForWrites(groupId, incoming().cycleId) &&
+                         (request.auth.uid in incoming().memberUids);
 
         allow update: if isSignedIn() &&
                          isValidId(groupId) &&
                          isValidId(activityId) &&
                          isValidMessActivityLog(incoming(), groupId) &&
                          isGroupMember(groupId) &&
+                         matchesGroupMembers(groupId, incoming().memberUids) &&
                          incoming().groupId == existing().groupId &&
                          incoming().cycleId == existing().cycleId &&
                          incoming().category == existing().category &&

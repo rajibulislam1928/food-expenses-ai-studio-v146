@@ -34,6 +34,7 @@ import androidx.compose.material.icons.filled.Handshake
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.ReceiptLong
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
@@ -80,6 +81,7 @@ import com.example.domain.MemberStanding
 import com.example.domain.MessCalculator
 import com.example.domain.ReminderMessageBuilder
 import com.example.ui.MessDashboardData
+import com.example.ui.theme.LiquidGlassSurfaceCard
 import com.example.ui.theme.NegativeCrimson
 import com.example.ui.theme.NegativeCrimsonDark
 import com.example.ui.theme.PositiveEmerald
@@ -107,10 +109,14 @@ fun LedgerScreen(
   onImportXlsx: () -> Unit,
   onSendReminder: (MemberStanding) -> Unit,
   onCopiedCode: (String) -> Unit,
+  onRegenerateInviteCode: () -> Unit = {},
 ) {
   val context = LocalContext.current
   val currency = data.activeGroup.currencySymbol
   val isClosed = data.activeCycle?.status == CycleStatus.CLOSED.name
+  val canEdit =
+    if (data.activeGroup.editPermissionsInitialized) data.currentUserId in data.activeGroup.editorUids
+    else data.currentUserId in data.activeGroup.memberUids
   val isDark = isSystemInDarkTheme()
   val positiveColor = if (isDark) PositiveEmeraldDark else PositiveEmerald
   val negativeColor = if (isDark) NegativeCrimsonDark else NegativeCrimson
@@ -120,6 +126,7 @@ fun LedgerScreen(
   var pendingDeleteMember by remember { mutableStateOf<MessMember?>(null) }
   var showNewCycleDialog by remember { mutableStateOf(false) }
   var showResetConfirmation by remember { mutableStateOf(false) }
+  var showRotateInviteConfirmation by remember { mutableStateOf(false) }
   var pendingSettle by remember { mutableStateOf<MemberStanding?>(null) }
   var memberSearchQuery by remember { mutableStateOf("") }
   var expandedContributionIds by remember { mutableStateOf<Set<String>>(emptySet()) }
@@ -146,9 +153,9 @@ fun LedgerScreen(
   ) {
     // 1. Cycle Management & History
     item {
-      Card(
-        shape = RoundedCornerShape(20.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+      LiquidGlassSurfaceCard(
+        shape = RoundedCornerShape(22.dp),
+        emphasized = true,
       ) {
         Column(
           modifier = Modifier.padding(18.dp),
@@ -167,13 +174,15 @@ fun LedgerScreen(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
               )
             }
-            OutlinedButton(
-              onClick = { showNewCycleDialog = true },
-              modifier = Modifier.height(48.dp).testTag("start_new_cycle_button"),
-            ) {
-              Icon(Icons.Filled.AddCircleOutline, contentDescription = null, modifier = Modifier.size(18.dp))
-              Spacer(modifier = Modifier.width(6.dp))
-              Text("New Cycle")
+            if (canEdit) {
+              OutlinedButton(
+                onClick = { showNewCycleDialog = true },
+                modifier = Modifier.height(48.dp).testTag("start_new_cycle_button"),
+              ) {
+                Icon(Icons.Filled.AddCircleOutline, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("New Cycle")
+              }
             }
           }
 
@@ -263,10 +272,9 @@ fun LedgerScreen(
 
     if (filteredStandings.isEmpty() && memberSearchQuery.isNotBlank()) {
       item {
-        Card(
+        LiquidGlassSurfaceCard(
           modifier = Modifier.fillMaxWidth(),
-          shape = RoundedCornerShape(18.dp),
-          colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+          shape = RoundedCornerShape(20.dp),
         ) {
           Column(
             modifier = Modifier.fillMaxWidth().padding(20.dp),
@@ -318,9 +326,8 @@ fun LedgerScreen(
 
     // 3. Members Directory
     item {
-      Card(
-        shape = RoundedCornerShape(20.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+      LiquidGlassSurfaceCard(
+        shape = RoundedCornerShape(22.dp),
       ) {
         Column(
           modifier = Modifier.padding(18.dp),
@@ -438,9 +445,8 @@ fun LedgerScreen(
 
     // 4. Invite Code & Spreadsheet (.xlsx) Backup
     item {
-      Card(
-        shape = RoundedCornerShape(20.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+      LiquidGlassSurfaceCard(
+        shape = RoundedCornerShape(22.dp),
       ) {
         Column(
           modifier = Modifier.padding(18.dp),
@@ -499,6 +505,14 @@ fun LedgerScreen(
                 ) {
                   Icon(Icons.Filled.Share, contentDescription = "Share invite code")
                 }
+                if (isManager) {
+                  IconButton(
+                    onClick = { showRotateInviteConfirmation = true },
+                    modifier = Modifier.minimumInteractiveComponentSize().testTag("rotate_invite_button"),
+                  ) {
+                    Icon(Icons.Filled.Refresh, contentDescription = "Rotate invite code")
+                  }
+                }
               }
             }
           }
@@ -518,7 +532,7 @@ fun LedgerScreen(
             }
             OutlinedButton(
               onClick = onImportXlsx,
-              enabled = !isClosed,
+              enabled = !isClosed && canEdit,
               modifier = Modifier.weight(1f).height(50.dp).testTag("import_xlsx_button"),
               shape = RoundedCornerShape(14.dp),
             ) {
@@ -649,6 +663,30 @@ fun LedgerScreen(
     )
   }
 
+  if (showRotateInviteConfirmation) {
+    AlertDialog(
+      onDismissRequest = { showRotateInviteConfirmation = false },
+      title = { Text("Rotate invite code?") },
+      text = {
+        Text("This invalidates the current code (${data.activeGroup.inviteCode}) and creates a new 6-character code. Existing members stay in the group.")
+      },
+      confirmButton = {
+        Button(
+          onClick = {
+            onRegenerateInviteCode()
+            showRotateInviteConfirmation = false
+          },
+          modifier = Modifier.testTag("confirm_rotate_invite_button"),
+        ) {
+          Text("Rotate code")
+        }
+      },
+      dismissButton = {
+        TextButton(onClick = { showRotateInviteConfirmation = false }) { Text("Cancel") }
+      },
+    )
+  }
+
   pendingSettle?.let { standing ->
     val isRefund = standing.netBalance > 0.0
     AlertDialog(
@@ -706,10 +744,9 @@ private fun BalanceSheetCard(
     }
   val dateFormatter = remember { DateTimeFormatter.ofPattern("MMM d", Locale.US) }
 
-  Card(
+  LiquidGlassSurfaceCard(
     modifier = Modifier.fillMaxWidth(),
-    shape = RoundedCornerShape(18.dp),
-    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+    shape = RoundedCornerShape(20.dp),
   ) {
     Column(
       modifier = Modifier.padding(16.dp),

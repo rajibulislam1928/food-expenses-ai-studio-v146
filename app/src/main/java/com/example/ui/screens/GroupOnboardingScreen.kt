@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -14,11 +15,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
+import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.AddHome
 import androidx.compose.material.icons.filled.GroupAdd
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -31,6 +31,7 @@ import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -38,9 +39,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.example.data.model.CycleMode
+import com.example.ui.theme.LiquidGlassCard
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -57,22 +60,35 @@ fun GroupOnboardingScreen(
   onJoinGroup: (inviteCode: String, memberName: String) -> Unit,
   onSignOut: () -> Unit,
   showSignOutInTopBar: Boolean = true,
+  onOpenProfile: (() -> Unit)? = null,
 ) {
   var selectedMode by remember { mutableStateOf(0) } // 0 = Create, 1 = Join
   var messName by remember { mutableStateOf("") }
-  var creatorName by remember { mutableStateOf(defaultUserName.ifBlank { "Manager" }) }
+  var creatorName by remember(defaultUserName) { mutableStateOf(defaultUserName.ifBlank { "Manager" }) }
   var currency by remember { mutableStateOf("৳") }
   var cycleMode by remember { mutableStateOf(CycleMode.MONTHLY) }
   var roommatesCsv by remember { mutableStateOf("") }
 
   var inviteCode by remember { mutableStateOf("") }
-  var joinName by remember { mutableStateOf(defaultUserName.ifBlank { "Member" }) }
+  var joinName by remember(defaultUserName) { mutableStateOf(defaultUserName.ifBlank { "Member" }) }
 
   Scaffold(
     topBar = {
       TopAppBar(
+        colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
         title = { Text("Setup Your Mess") },
         actions = {
+          if (onOpenProfile != null) {
+            IconButton(
+              onClick = onOpenProfile,
+              modifier = Modifier.testTag("onboarding_profile_button"),
+            ) {
+              Icon(
+                imageVector = Icons.Filled.AccountCircle,
+                contentDescription = "Profile & Account",
+              )
+            }
+          }
           if (showSignOutInTopBar) {
             IconButton(
               onClick = onSignOut,
@@ -87,7 +103,7 @@ fun GroupOnboardingScreen(
         },
       )
     },
-    containerColor = MaterialTheme.colorScheme.background,
+    containerColor = Color.Transparent,
   ) { innerPadding ->
     Column(
       modifier =
@@ -129,12 +145,12 @@ fun GroupOnboardingScreen(
         }
 
         if (selectedMode == 0) {
-          Card(
-            shape = RoundedCornerShape(20.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+          LiquidGlassCard(
+            cornerRadius = 24.dp,
+            contentPadding = PaddingValues(20.dp),
+            emphasized = true,
           ) {
             Column(
-              modifier = Modifier.padding(20.dp),
               verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
               OutlinedTextField(
@@ -207,12 +223,12 @@ fun GroupOnboardingScreen(
             }
           }
         } else {
-          Card(
-            shape = RoundedCornerShape(20.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+          LiquidGlassCard(
+            cornerRadius = 24.dp,
+            contentPadding = PaddingValues(20.dp),
+            emphasized = true,
           ) {
             Column(
-              modifier = Modifier.padding(20.dp),
               verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
               OutlinedTextField(

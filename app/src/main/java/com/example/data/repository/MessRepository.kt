@@ -24,6 +24,7 @@ import com.example.domain.MessCalculator
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
+import com.google.firebase.auth.userProfileChangeRequest
 import com.google.firebase.firestore.DocumentSnapshot.ServerTimestampBehavior
 import com.google.firebase.firestore.FieldPath
 import com.google.firebase.firestore.FieldValue
@@ -160,9 +161,11 @@ class MessRepository(
           )
         docRef.set(payload).await()
       } else {
+        val existingName = existing.getString("displayName")?.trim().orEmpty()
+        val resolvedName = displayName.trim().ifBlank { existingName }.ifBlank { cleanName }.take(80)
         val payload =
           mapOf(
-            "displayName" to cleanName,
+            "displayName" to resolvedName,
             "email" to cleanEmail,
             "updatedAt" to FieldValue.serverTimestamp(),
           )
@@ -178,6 +181,13 @@ class MessRepository(
 
   suspend fun setActiveGroupId(groupId: String): Result<Unit> = runCatching {
     val uid = requireUserId()
+    if (groupId.isNotBlank()) {
+      val groupSnap = db.collection("messGroups").document(groupId).get().await()
+      val targetGroup = groupSnap.toObject(MessGroup::class.java)
+      require(targetGroup != null && uid in targetGroup.memberUids) {
+        "You can only switch to a mess group you belong to."
+      }
+    }
     val docRef = db.collection("users").document(uid)
     try {
       docRef.update(mapOf("activeGroupId" to groupId, "updatedAt" to FieldValue.serverTimestamp())).await()
@@ -640,11 +650,9 @@ class MessRepository(
         batch.update(
           ref,
           mapOf(
-          "memberUids" to targetUids,
-          "editorUids" to (if (group.editPermissionsInitialized) group.editorUids else group.memberUids).filter { it in targetUids },
-          "editPermissionsInitialized" to true,
-          "updatedAt" to FieldValue.serverTimestamp(),
-        ),
+            "memberUids" to targetUids,
+            "updatedAt" to FieldValue.serverTimestamp(),
+          ),
         )
       }
       runCatching { batch.commit().await() }.onFailure { err ->
@@ -700,6 +708,78 @@ class MessRepository(
       handleFirestoreError(e, OperationType.CREATE, memberRef.path)
       throw e
     }
+  }
+
+  suspend fun updateMyProfileName(
+    groupId: String?,
+    member: MessMember?,
+    newName: String,
+  ): Result<Unit> = runCatching {
+    val uid = requireUserId()
+    val cleanName = newName.trim().replace(Regex("\\s+"), " ").take(60)
+    require(cleanName.isNotEmpty()) { "Member name cannot be empty." }
+
+    val userDocRef = db.collection("users").document(uid)
+    try {
+      val existing = userDocRef.get().await()
+      if (!existing.exists()) {
+        val cleanEmail = (auth.currentUser?.email ?: "").take(120)
+        userDocRef
+          .set(
+            mapOf(
+              "userId" to uid,
+              "displayName" to cleanName,
+              "email" to cleanEmail,
+              "activeGroupId" to "",
+              "createdAt" to FieldValue.serverTimestamp(),
+              "updatedAt" to FieldValue.serverTimestamp(),
+            )
+          )
+          .await()
+      } else {
+        userDocRef
+          .update(
+            mapOf(
+              "displayName" to cleanName,
+              "updatedAt" to FieldValue.serverTimestamp(),
+            )
+          )
+          .await()
+      }
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.WRITE, userDocRef.path)
+      throw e
+    }
+
+    if (!groupId.isNullOrBlank() && member != null && !member.isRemoved && member.linkedUid == uid) {
+      val memberRef = db.collection("messGroups").document(groupId).collection("members").document(member.id)
+      try {
+        memberRef
+          .update(
+            mapOf(
+              "name" to cleanName,
+              "updatedAt" to FieldValue.serverTimestamp(),
+            )
+          )
+          .await()
+      } catch (e: CancellationException) {
+        throw e
+      } catch (e: Exception) {
+        handleFirestoreError(e, OperationType.UPDATE, memberRef.path)
+        throw e
+      }
+    }
+
+    runCatching {
+      val currentUser = auth.currentUser
+      if (currentUser != null && currentUser.uid == uid) {
+        currentUser
+          .updateProfile(userProfileChangeRequest { displayName = cleanName })
+          .await()
+      }
+    }.onFailure { if (it is CancellationException) throw it }
   }
 
   suspend fun updateMyMemberPhoto(
@@ -761,10 +841,13 @@ class MessRepository(
     isActive: Boolean,
   ): Result<Unit> = runCatching {
     val uid = requireUserId()
-    require(uid.isNotBlank())
     require(!member.isRemoved) { "A removed member cannot be reactivated." }
+    val groupRef = db.collection("messGroups").document(groupId)
+    val liveGroup = groupRef.get(Source.SERVER).await().toObject(MessGroup::class.java)
+      ?: error("This mess no longer exists.")
+    require(uid == liveGroup.ownerUid) { "Only the group manager can change member status." }
     val memberRef =
-      db.collection("messGroups").document(groupId).collection("members").document(member.id)
+      groupRef.collection("members").document(member.id)
     try {
       memberRef
         .update(mapOf("isActive" to isActive, "updatedAt" to FieldValue.serverTimestamp()))
@@ -823,12 +906,24 @@ class MessRepository(
     val remainingUids = latestGroup.memberUids.toMutableList()
     if (liveMember.linkedUid.isNotBlank()) remainingUids.remove(liveMember.linkedUid)
     require(uid in remainingUids) { "The group manager must remain a member." }
+    val updatedBlocked =
+      if (liveMember.linkedUid.isNotBlank()) {
+        (latestGroup.blockedUids + liveMember.linkedUid).distinct().filter { it !in remainingUids }.take(100)
+      } else {
+        latestGroup.blockedUids
+      }
     val finalBatch = db.batch()
     if (remainingUids != latestGroup.memberUids) {
       finalBatch.update(groupRef, mapOf(
         "memberUids" to remainingUids,
         "editorUids" to (if (latestGroup.editPermissionsInitialized) latestGroup.editorUids else latestGroup.memberUids).filter { it in remainingUids },
         "editPermissionsInitialized" to true,
+        "blockedUids" to updatedBlocked,
+        "updatedAt" to FieldValue.serverTimestamp(),
+      ))
+    } else if (updatedBlocked != latestGroup.blockedUids) {
+      finalBatch.update(groupRef, mapOf(
+        "blockedUids" to updatedBlocked,
         "updatedAt" to FieldValue.serverTimestamp(),
       ))
     }
@@ -840,24 +935,44 @@ class MessRepository(
   /** Removes a member from current use while retaining their row and historical attribution. */
   suspend fun removeMember(group: MessGroup, member: MessMember): Result<Unit> = runCatching {
     val uid = requireUserId()
-    require(uid == group.ownerUid) { "Only the group owner can remove a member." }
+    val groupRef = db.collection("messGroups").document(group.id)
+    val liveGroup = groupRef.get(Source.SERVER).await().toObject(MessGroup::class.java)
+      ?: error("This mess no longer exists.")
+    require(uid == liveGroup.ownerUid && uid == group.ownerUid) { "Only the group owner can remove a member." }
     require(member.role != MemberRole.MANAGER.name) { "The group manager cannot be removed." }
     require(member.linkedUid != uid) { "You cannot remove your own account." }
     require(!member.isRemoved) { "This member has already been removed." }
 
-    val groupRef = db.collection("messGroups").document(group.id)
     val memberRef = groupRef.collection("members").document(member.id)
     val batch = db.batch()
-    val targetUids = group.memberUids.toMutableList()
-    if (member.linkedUid.isNotBlank() && member.linkedUid in targetUids) {
+    val targetUids = liveGroup.memberUids.toMutableList()
+    val removedLinked = member.linkedUid.isNotBlank() && member.linkedUid in targetUids
+    if (removedLinked) {
       targetUids.remove(member.linkedUid)
       require(uid in targetUids) { "The group owner must remain a member." }
+    }
+    val updatedBlocked =
+      if (member.linkedUid.isNotBlank()) {
+        (liveGroup.blockedUids + member.linkedUid).distinct().filter { it !in targetUids }.take(100)
+      } else {
+        liveGroup.blockedUids
+      }
+    if (removedLinked) {
       batch.update(
         groupRef,
         mapOf(
           "memberUids" to targetUids,
-          "editorUids" to (if (group.editPermissionsInitialized) group.editorUids else group.memberUids).filter { it in targetUids },
+          "editorUids" to (if (liveGroup.editPermissionsInitialized) liveGroup.editorUids else liveGroup.memberUids).filter { it in targetUids },
           "editPermissionsInitialized" to true,
+          "blockedUids" to updatedBlocked,
+          "updatedAt" to FieldValue.serverTimestamp(),
+        ),
+      )
+    } else if (updatedBlocked != liveGroup.blockedUids) {
+      batch.update(
+        groupRef,
+        mapOf(
+          "blockedUids" to updatedBlocked,
           "updatedAt" to FieldValue.serverTimestamp(),
         ),
       )
@@ -878,6 +993,54 @@ class MessRepository(
       throw e
     } catch (e: Exception) {
       handleFirestoreError(e, OperationType.UPDATE, "${groupRef.path}/members/${member.id}")
+      throw e
+    }
+  }
+
+  /** Rotates the group's 6-character invite code and invalidates the old invite lookup. */
+  suspend fun regenerateInviteCode(group: MessGroup): Result<String> = runCatching {
+    val uid = requireUserId()
+    val groupRef = db.collection("messGroups").document(group.id)
+    val liveGroup = groupRef.get(Source.SERVER).await().toObject(MessGroup::class.java)
+      ?: error("This mess no longer exists.")
+    require(uid == liveGroup.ownerUid) { "Only the group manager can rotate the invite code." }
+
+    var newCode = generateInviteCode()
+    for (attempt in 0 until 5) {
+      if (newCode != liveGroup.inviteCode &&
+        !db.collection("messInvites").document(newCode).get(Source.SERVER).await().exists()
+      ) {
+        break
+      }
+      newCode = generateInviteCode()
+    }
+    check(newCode != liveGroup.inviteCode) { "Could not generate a distinct invite code. Please retry." }
+
+    val batch = db.batch()
+    batch.update(
+      groupRef,
+      mapOf("inviteCode" to newCode, "updatedAt" to FieldValue.serverTimestamp()),
+    )
+    batch.set(
+      db.collection("messInvites").document(newCode),
+      mapOf(
+        "inviteCode" to newCode,
+        "groupId" to liveGroup.id,
+        "groupName" to liveGroup.name,
+        "ownerUid" to uid,
+        "createdAt" to FieldValue.serverTimestamp(),
+      ),
+    )
+    if (liveGroup.inviteCode.isNotBlank()) {
+      batch.delete(db.collection("messInvites").document(liveGroup.inviteCode))
+    }
+    try {
+      batch.commit().await()
+      newCode
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.UPDATE, groupRef.path)
       throw e
     }
   }
@@ -1322,6 +1485,7 @@ class MessRepository(
     txId: String,
     actorName: String = "",
     currencySymbol: String = "৳",
+    groupMemberUids: List<String>? = null,
   ): Result<Unit> = runCatching {
     val uid = requireUserId()
     val groupRef = db.collection("messGroups").document(groupId)
@@ -1334,6 +1498,12 @@ class MessRepository(
       }
       val existingTx = existing.toObject(MessTransaction::class.java)
       if (existingTx != null && existingTx.cycleId.isNotBlank() && existingTx.memberUids.isNotEmpty()) {
+        val logMemberUids =
+          groupMemberUids?.takeIf { it.isNotEmpty() }
+            ?: runCatching {
+              groupRef.get(Source.SERVER).await().toObject(MessGroup::class.java)?.memberUids
+            }.getOrNull()?.takeIf { it.isNotEmpty() }
+            ?: existingTx.memberUids
         val typeLabel =
           TransactionType.entries.firstOrNull { it.name == existingTx.type }?.label ?: existingTx.type
         val logRef = groupRef.collection("activityLogs").document()
@@ -1344,7 +1514,7 @@ class MessRepository(
           buildActivityLogPayload(
             groupId = groupId,
             cycleId = existingTx.cycleId,
-            memberUids = existingTx.memberUids,
+            memberUids = logMemberUids,
             category = ActivityCategory.EXPENSE,
             action = ActivityAction.REMOVED,
             actorUid = uid,
@@ -1599,6 +1769,15 @@ class MessRepository(
     val groupRef = db.collection("messGroups").document(group.id)
     val memberIdByName =
       existingMembers.associate { it.name.trim().lowercase() to it.id }.toMutableMap()
+
+    val newMemberKeys =
+      imported.memberNames
+        .map { it.trim().lowercase() }
+        .filter { it.isNotEmpty() && !memberIdByName.containsKey(it) }
+        .distinct()
+    if (newMemberKeys.isNotEmpty()) {
+      require(uid == group.ownerUid) { "Only the group manager can add new members during Excel import." }
+    }
 
     val batchOps = mutableListOf<(com.google.firebase.firestore.WriteBatch) -> Unit>()
 

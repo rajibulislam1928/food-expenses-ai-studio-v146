@@ -6,6 +6,9 @@ import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.BuildConfig
+import com.example.auth.GoogleSignInOutcome
+import com.example.auth.isGoogleProviderLinked
+import com.example.auth.signInOrSwitchWithGoogle as performGoogleSignInOrSwitch
 import com.example.data.export.DownloadPhase
 import com.example.data.export.DownloadedReportResult
 import com.example.data.export.ExportScope
@@ -35,6 +38,14 @@ import com.example.domain.MessCalculator
 import com.example.notifications.AppVisibilityTracker
 import com.example.notifications.MessBackgroundSyncWorker
 import com.example.notifications.MessNotificationHelper
+import com.example.update.ApkInstallOutcome
+import com.example.update.AppUpdateCheckResult
+import com.example.update.AppUpdateReleaseInfo
+import com.example.update.AppUpdateUiState
+import com.example.update.AppUpdater
+import com.google.firebase.Firebase
+import com.google.firebase.auth.auth
+import java.io.File
 import java.io.InputStream
 import java.time.LocalDate
 import kotlinx.coroutines.CancellationException
@@ -153,6 +164,19 @@ class MessViewModel(
   private val _showActivitySheet = MutableStateFlow(false)
   val showActivitySheet: StateFlow<Boolean> = _showActivitySheet.asStateFlow()
 
+  private val _liveUserProfile = MutableStateFlow<UserProfile?>(null)
+  val liveUserProfile: StateFlow<UserProfile?> = _liveUserProfile.asStateFlow()
+
+  private val _appUpdateState = MutableStateFlow<AppUpdateUiState>(AppUpdateUiState.Idle)
+  val appUpdateState: StateFlow<AppUpdateUiState> = _appUpdateState.asStateFlow()
+
+  private val _isGoogleLinked =
+    MutableStateFlow(runCatching { isGoogleProviderLinked() }.getOrDefault(false))
+  val isGoogleLinked: StateFlow<Boolean> = _isGoogleLinked.asStateFlow()
+
+  private val _liveEmail = MutableStateFlow(userEmail)
+  val liveEmail: StateFlow<String> = _liveEmail.asStateFlow()
+
   private val _fallbackBannerVisible = MutableStateFlow(true)
   val isExpenseBannerVisible: StateFlow<Boolean> =
     (expenseBannerPreferences?.isBannerVisible(appVersionName) ?: _fallbackBannerVisible)
@@ -172,7 +196,9 @@ class MessViewModel(
       )
 
   private var activeDownloadJob: Job? = null
+  private var activeUpdateJob: Job? = null
   private val manualRefreshTrigger = MutableStateFlow(0)
+  private val viewedCycleByGroupId = MutableStateFlow<Map<String, String>>(emptyMap())
   private var observedGroupForSnackId: String = ""
 
   init {
@@ -181,23 +207,28 @@ class MessViewModel(
         Log.w(TAG, "Profile ensure warning: ${err.message}")
       }
       notificationPreferences?.ensureBaselineInitialized()
+      if (applicationContext != null) {
+        checkForAppUpdate(silentIfUpToDate = true)
+      }
     }
   }
 
   val uiState: StateFlow<MessUiState> =
     combine(
-        repository.observeUserProfile(currentUserId),
+        repository.observeUserProfile(currentUserId).onEach { _liveUserProfile.value = it },
         repository.observeUserGroups(currentUserId),
         manualRefreshTrigger,
-      ) { profile, groups, _ ->
-        profile to groups
+        viewedCycleByGroupId,
+      ) { profile, groups, _, viewedCycles ->
+        Triple(profile, groups, viewedCycles)
       }
-      .flatMapLatest { (profile, groups) ->
+      .flatMapLatest { (profile, groups, viewedCycles) ->
         if (groups.isEmpty()) {
           flowOf<MessUiState>(MessUiState.NeedsGroup(emptyList()))
         } else {
           val activeGroup =
             groups.firstOrNull { it.id == profile?.activeGroupId } ?: groups.first()
+          val preferredCycleId = viewedCycles[activeGroup.id] ?: activeGroup.activeCycleId
           combine(
             repository.observeGroupCycles(activeGroup.id, currentUserId),
             repository.observeGroupMembers(activeGroup.id, currentUserId),
@@ -206,7 +237,8 @@ class MessViewModel(
             repository.observeGroupActivityLogs(activeGroup.id, currentUserId),
           ) { cycles, members, meals, transactions, activityLogs ->
             val activeCycle =
-              cycles.firstOrNull { it.id == activeGroup.activeCycleId }
+              cycles.firstOrNull { it.id == preferredCycleId }
+                ?: cycles.firstOrNull { it.id == activeGroup.activeCycleId }
                 ?: cycles.firstOrNull { it.status == CycleStatus.ACTIVE.name }
                 ?: cycles.firstOrNull()
 
@@ -244,18 +276,22 @@ class MessViewModel(
             .onEach { bundle ->
               _lastSyncedMillis.value = System.currentTimeMillis()
               // Ensure newly joined roommates are synced to existing group documents
+              val isOwner = bundle.activeGroup.ownerUid == currentUserId
+              val targetUids = bundle.activeGroup.memberUids.toSet()
               val needsPropagation =
-                bundle.cycles.any { it.memberUids.toSet() != bundle.activeGroup.memberUids.toSet() } ||
-                  bundle.members.any { it.memberUids.toSet() != bundle.activeGroup.memberUids.toSet() } ||
-                  bundle.activityLogs.any { it.memberUids.toSet() != bundle.activeGroup.memberUids.toSet() }
+                bundle.cycles.any { it.memberUids.toSet() != targetUids } ||
+                  (isOwner && bundle.members.any { it.memberUids.toSet() != targetUids }) ||
+                  bundle.allGroupMeals.any { it.memberUids.toSet() != targetUids } ||
+                  bundle.allGroupTransactions.any { it.memberUids.toSet() != targetUids } ||
+                  bundle.activityLogs.any { it.memberUids.toSet() != targetUids }
               if (needsPropagation) {
                 viewModelScope.launch {
                   repository.propagateMemberUidsIfNeeded(
                     group = bundle.activeGroup,
                     cycles = bundle.cycles,
-                    members = bundle.members,
-                    meals = bundle.cycleMeals,
-                    transactions = bundle.cycleTransactions,
+                    members = if (isOwner) bundle.members else emptyList(),
+                    meals = bundle.allGroupMeals,
+                    transactions = bundle.allGroupTransactions,
                     activityLogs = bundle.activityLogs,
                   )
                 }
@@ -540,6 +576,145 @@ class MessViewModel(
           _snackbarMessage.value = error.localizedMessage ?: "Could not save your profile photo."
         }
       _isBusy.value = false
+    }
+  }
+
+  fun updateMyProfileName(newName: String) {
+    val cleanName = newName.trim().replace(Regex("\\s+"), " ").take(60)
+    if (cleanName.isEmpty()) {
+      _snackbarMessage.value = "Member name cannot be empty."
+      return
+    }
+    val readyData = (uiState.value as? MessUiState.Ready)?.data
+    val member = readyData?.members?.firstOrNull { it.linkedUid == currentUserId && !it.isRemoved }
+    viewModelScope.launch {
+      _isBusy.value = true
+      repository
+        .updateMyProfileName(readyData?.activeGroup?.id, member, cleanName)
+        .onSuccess {
+          _snackbarMessage.value = "Name updated to $cleanName"
+        }
+        .onFailure { error ->
+          _snackbarMessage.value = error.localizedMessage ?: "Could not save member name."
+        }
+      _isBusy.value = false
+    }
+  }
+
+  fun linkOrSwitchGoogleAccount(context: Context, forceAccountChooser: Boolean = false) {
+    viewModelScope.launch {
+      _isBusy.value = true
+      when (val outcome = performGoogleSignInOrSwitch(context, forceAccountChooser = forceAccountChooser)) {
+        is GoogleSignInOutcome.SignedIn -> {
+          _isGoogleLinked.value = runCatching { isGoogleProviderLinked() }.getOrDefault(true)
+          if (outcome.email.isNotBlank()) {
+            _liveEmail.value = outcome.email
+          }
+          if (outcome.linkedToExisting) {
+            val freshName = Firebase.auth.currentUser?.displayName ?: _liveUserProfile.value?.displayName.orEmpty()
+            repository.ensureUserProfile(freshName, outcome.email)
+            _snackbarMessage.value = "Connected Gmail (${outcome.email})"
+          } else {
+            _snackbarMessage.value = "Signed in with ${outcome.email.ifBlank { "Gmail" }}"
+          }
+        }
+        GoogleSignInOutcome.Cancelled -> Unit
+        is GoogleSignInOutcome.Failed -> {
+          _snackbarMessage.value = outcome.message
+        }
+      }
+      _isBusy.value = false
+    }
+  }
+
+  fun checkForAppUpdate(silentIfUpToDate: Boolean = false) {
+    activeUpdateJob?.cancel()
+    activeUpdateJob =
+      viewModelScope.launch {
+        if (!silentIfUpToDate) {
+          _appUpdateState.value = AppUpdateUiState.Checking
+        }
+        when (val result = AppUpdater.checkForLatestRelease(appVersionName)) {
+          is AppUpdateCheckResult.UpdateAvailable -> {
+            _appUpdateState.value = AppUpdateUiState.UpdateAvailable(result.release)
+          }
+          is AppUpdateCheckResult.UpToDate -> {
+            _appUpdateState.value =
+              AppUpdateUiState.UpToDate(
+                currentVersion = appVersionName,
+                checkedAtMillis = System.currentTimeMillis(),
+              )
+            if (!silentIfUpToDate) {
+              _snackbarMessage.value = "You are on the latest version (v$appVersionName)."
+            }
+          }
+          is AppUpdateCheckResult.Failed -> {
+            if (!silentIfUpToDate) {
+              _appUpdateState.value = AppUpdateUiState.Error(result.message)
+              _snackbarMessage.value = result.message
+            }
+          }
+        }
+      }
+  }
+
+  fun downloadAndInstallUpdate(context: Context, release: AppUpdateReleaseInfo) {
+    if (release.apkDownloadUrl.isNullOrBlank()) {
+      openLatestReleasePage(context, release.htmlUrl)
+      return
+    }
+    activeUpdateJob?.cancel()
+    activeUpdateJob =
+      viewModelScope.launch {
+        _appUpdateState.value = AppUpdateUiState.Downloading(release, progress = 0f)
+        val downloadResult =
+          AppUpdater.downloadReleaseApk(
+            context = context.applicationContext,
+            release = release,
+            onProgress = { progress ->
+              _appUpdateState.value = AppUpdateUiState.Downloading(release, progress = progress)
+            },
+          )
+        downloadResult
+          .onSuccess { apkFile ->
+            _appUpdateState.value = AppUpdateUiState.ReadyToInstall(release, apkFile.absolutePath)
+            triggerApkInstall(context, release, apkFile)
+          }
+          .onFailure { error ->
+            val msg = error.localizedMessage ?: "Failed to download update APK."
+            _appUpdateState.value = AppUpdateUiState.Error(msg)
+            _snackbarMessage.value = msg
+          }
+      }
+  }
+
+  fun installReadyUpdate(context: Context, release: AppUpdateReleaseInfo, apkPath: String) {
+    triggerApkInstall(context, release, File(apkPath))
+  }
+
+  private fun triggerApkInstall(
+    context: Context,
+    release: AppUpdateReleaseInfo,
+    apkFile: File,
+  ) {
+    when (val outcome = AppUpdater.installDownloadedApk(context, apkFile)) {
+      ApkInstallOutcome.PromptLaunched -> {
+        _snackbarMessage.value = "Opening Android installer for v${release.versionName}."
+      }
+      ApkInstallOutcome.NeedsUnknownSourcesPermission -> {
+        AppUpdater.openUnknownSourcesSettings(context)
+        _snackbarMessage.value =
+          "Allow 'Install unknown apps' in Settings, then tap Install v${release.versionName}."
+      }
+      is ApkInstallOutcome.Failed -> {
+        _snackbarMessage.value = outcome.message
+      }
+    }
+  }
+
+  fun openLatestReleasePage(context: Context, url: String) {
+    if (!AppUpdater.openReleasePage(context, url)) {
+      _snackbarMessage.value = "No browser app found to open GitHub Releases."
     }
   }
 
@@ -844,6 +1019,11 @@ class MessViewModel(
       _snackbarMessage.value = "You don't have permission to edit meals and expenses."
       return
     }
+    val targetTx = data.allGroupTransactions.firstOrNull { it.id == txId }
+    if (targetTx != null && !isCurrentUserManager(data) && targetTx.createdByUid != data.currentUserId) {
+      _snackbarMessage.value = "Only the creator or group manager can delete this entry."
+      return
+    }
     val actorName = currentActorName(data.members)
     val currency = data.activeGroup.currencySymbol.ifBlank { "৳" }
     viewModelScope.launch {
@@ -853,6 +1033,7 @@ class MessViewModel(
           txId = txId,
           actorName = actorName,
           currencySymbol = currency,
+          groupMemberUids = data.activeGroup.memberUids,
         )
         .onSuccess { _snackbarMessage.value = "Entry deleted" }
         .onFailure { err -> _snackbarMessage.value = err.localizedMessage ?: "Delete failed." }
@@ -935,9 +1116,12 @@ class MessViewModel(
 
   fun switchCycle(cycleId: String) {
     val data = (uiState.value as? MessUiState.Ready)?.data ?: return
-    viewModelScope.launch {
-      repository.switchActiveCycle(data.activeGroup.id, cycleId).onFailure { err ->
-        _snackbarMessage.value = err.localizedMessage ?: "Failed to switch cycle."
+    viewedCycleByGroupId.value = viewedCycleByGroupId.value + (data.activeGroup.id to cycleId)
+    if (canCurrentUserEdit(data)) {
+      viewModelScope.launch {
+        repository.switchActiveCycle(data.activeGroup.id, cycleId).onFailure { err ->
+          _snackbarMessage.value = err.localizedMessage ?: "Failed to switch cycle."
+        }
       }
     }
   }
@@ -948,6 +1132,10 @@ class MessViewModel(
     rolloverPositiveBalances: Boolean,
   ) {
     val data = (uiState.value as? MessUiState.Ready)?.data ?: return
+    if (!canCurrentUserEdit(data)) {
+      _snackbarMessage.value = "You don't have permission to create billing cycles."
+      return
+    }
     val prevCycle = data.activeCycle
     val referenceDate =
       if (prevCycle != null) {
@@ -974,7 +1162,10 @@ class MessViewModel(
           closePreviousCycleId = if (closeCurrentCycle) prevCycle?.id else null,
           carryForwardBalances = carryBalances,
         )
-        .onSuccess { _snackbarMessage.value = "New ${cycleMode.label.lowercase()} cycle started" }
+        .onSuccess {
+          viewedCycleByGroupId.value = viewedCycleByGroupId.value - data.activeGroup.id
+          _snackbarMessage.value = "New ${cycleMode.label.lowercase()} cycle started"
+        }
         .onFailure { err -> _snackbarMessage.value = err.localizedMessage ?: "Could not start cycle." }
       _isBusy.value = false
     }
@@ -988,12 +1179,31 @@ class MessViewModel(
     customWeekStartEpochDay: Long,
   ) {
     val data = (uiState.value as? MessUiState.Ready)?.data ?: return
+    if (!isCurrentUserManager(data)) {
+      _snackbarMessage.value = "Only the group manager can update mess settings."
+      return
+    }
     viewModelScope.launch {
       _isBusy.value = true
       repository
         .updateGroupSettings(data.activeGroup, name, currencySymbol, cycleMode, weekStartDay, customWeekStartEpochDay)
         .onSuccess { _snackbarMessage.value = "Mess settings updated" }
         .onFailure { err -> _snackbarMessage.value = err.localizedMessage ?: "Update failed." }
+      _isBusy.value = false
+    }
+  }
+
+  fun regenerateInviteCode() {
+    val data = (uiState.value as? MessUiState.Ready)?.data ?: return
+    if (!isCurrentUserManager(data)) {
+      _snackbarMessage.value = "Only the group manager can rotate the invite code."
+      return
+    }
+    viewModelScope.launch {
+      _isBusy.value = true
+      repository.regenerateInviteCode(data.activeGroup)
+        .onSuccess { code -> _snackbarMessage.value = "Invite code updated to $code" }
+        .onFailure { err -> _snackbarMessage.value = err.localizedMessage ?: "Could not rotate invite code." }
       _isBusy.value = false
     }
   }
@@ -1196,6 +1406,10 @@ class MessViewModel(
 
   fun importXlsxFromStream(openStream: () -> InputStream?) {
     val data = (uiState.value as? MessUiState.Ready)?.data ?: return
+    if (!canCurrentUserEdit(data)) {
+      _snackbarMessage.value = "You don't have permission to import meals and expenses."
+      return
+    }
     val cycle = data.activeCycle ?: return
     if (cycle.status == CycleStatus.CLOSED.name) {
       _snackbarMessage.value = "Cannot import into a closed cycle."

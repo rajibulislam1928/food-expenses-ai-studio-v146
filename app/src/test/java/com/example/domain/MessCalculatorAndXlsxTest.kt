@@ -19,7 +19,9 @@ import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.time.LocalDate
 import java.time.YearMonth
+import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -545,5 +547,72 @@ class MessCalculatorAndXlsxTest {
     assertEquals(3, MessCalculator.filterStandings(summary.standings, "  ").size)
     assertEquals(listOf("Rahim Uddin"), MessCalculator.filterStandings(summary.standings, "rahim").map { it.member.name })
     assertEquals(listOf("Tanvir Ahmed"), MessCalculator.filterMembers(listOf(m1, m2, m3), "TANVIR").map { it.name })
+  }
+
+  @Test
+  fun `xlsx reader rejects non-zip, oversized zip entries, and traversal paths`() {
+    val notZip = runCatching { XlsxCodec.readWorkbook(ByteArrayInputStream("not an xlsx".toByteArray())) }
+    assertTrue(notZip.isFailure)
+
+    val traversalOut = ByteArrayOutputStream()
+    ZipOutputStream(traversalOut).use { zip ->
+      zip.putNextEntry(ZipEntry("../../etc/passwd.xml"))
+      zip.write("<evil/>".toByteArray())
+      zip.closeEntry()
+    }
+    val traversalResult = runCatching { XlsxCodec.readWorkbook(ByteArrayInputStream(traversalOut.toByteArray())) }
+    assertTrue(traversalResult.isFailure)
+
+    val oversizedEntryOut = ByteArrayOutputStream()
+    ZipOutputStream(oversizedEntryOut).use { zip ->
+      zip.putNextEntry(ZipEntry("xl/workbook.xml"))
+      zip.write(ByteArray(2 * 1024 * 1024 + 64) { 'a'.code.toByte() })
+      zip.closeEntry()
+    }
+    val bombResult = runCatching { XlsxCodec.readWorkbook(ByteArrayInputStream(oversizedEntryOut.toByteArray())) }
+    assertTrue(bombResult.isFailure)
+  }
+
+  @Test
+  fun `csv export neutralizes spreadsheet formula injection while keeping negative numbers numeric`() {
+    assertEquals("'=CMD()", ReportDownloader.sanitizeCsvCell("=CMD()"))
+    assertEquals("'+1+1", ReportDownloader.sanitizeCsvCell("+1+1"))
+    assertEquals("'-2+3", ReportDownloader.sanitizeCsvCell("-2+3"))
+    assertEquals("'@SUM(A1)", ReportDownloader.sanitizeCsvCell("@SUM(A1)"))
+    assertEquals("'\t=1", ReportDownloader.sanitizeCsvCell("\t=1"))
+    assertEquals("\"' =HYPERLINK(\"\"a\"\")\"", ReportDownloader.sanitizeCsvCell(" =HYPERLINK(\"a\")"))
+    assertEquals("-300.0", ReportDownloader.sanitizeCsvCell(-300.0))
+
+    val group = MessGroup(id = "g1", name = "=InjectedGroup", currencySymbol = "৳")
+    val cycle = MessCycle(id = "c1", groupId = "g1", label = "Nov 2026")
+    val m1 = MessMember(id = "m1", groupId = "g1", name = "@EvilMember", isActive = true)
+    val tx =
+      listOf(
+        MessTransaction(
+          id = "t1",
+          type = TransactionType.BAZAAR.name,
+          title = "+BadTitle",
+          notes = "-BadNote",
+          amount = 100.0,
+          paidByMemberId = "m1",
+          dateEpochDay = LocalDate.of(2026, 11, 12).toEpochDay(),
+        )
+      )
+    val summary = MessCalculator.computeCycleSummary(listOf(m1), emptyList(), tx)
+    val csv =
+      ReportDownloader.generateReportBytes(
+        format = ReportFormat.CSV,
+        group = group,
+        cycle = cycle,
+        summary = summary,
+        members = listOf(m1),
+        mealEntries = emptyList(),
+        transactions = tx,
+      ).toString(Charsets.UTF_8)
+
+    assertTrue(csv.contains("Mess Group,'=InjectedGroup"))
+    assertTrue(csv.contains("'@EvilMember"))
+    assertTrue(csv.contains("'+BadTitle"))
+    assertTrue(csv.contains("'-BadNote"))
   }
 }

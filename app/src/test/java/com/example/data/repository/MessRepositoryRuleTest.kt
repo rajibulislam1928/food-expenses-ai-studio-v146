@@ -557,6 +557,60 @@ class MessRepositoryRuleTest : FirestoreEmulatorTestBase() {
     assertEquals(FirebaseFirestoreException.Code.PERMISSION_DENIED, firestoreException.code)
   }
 
+  @Test
+  fun removeMember_blocksRejoinWithOldInviteCode_andRegenerateInviteCodeRotatesInvite() = runBlocking {
+    val suffix = UUID.randomUUID().toString().take(8)
+    val aliceUid = signInTestUser("mgr_$suffix@test.com")
+    val aliceRepo = MessRepository(firestore, auth)
+    val groupId = withTimeout(DEFAULT_TIMEOUT_MS) {
+      aliceRepo.createMessGroup(
+        name = "Invite Guard $suffix",
+        currencySymbol = "৳",
+        cycleMode = CycleMode.MONTHLY,
+        creatorMemberName = "Alice",
+      ).getOrThrow()
+    }
+    val initialGroup = firestore.collection("messGroups").document(groupId).get(Source.SERVER).await()
+      .toObject(MessGroup::class.java)!!
+    val oldCode = initialGroup.inviteCode
+
+    val bobUid = signInTestUser("removed_bob_$suffix@test.com")
+    val bobRepo = MessRepository(firestore, auth)
+    withTimeout(DEFAULT_TIMEOUT_MS) {
+      bobRepo.joinMessGroupByInviteCode(oldCode, "Bob").getOrThrow()
+    }
+
+    signInTestUser("mgr_$suffix@test.com")
+    val updatedGroup = firestore.collection("messGroups").document(groupId).get(Source.SERVER).await()
+      .toObject(MessGroup::class.java)!!
+    val bobMember = firestore.collection("messGroups").document(groupId).collection("members")
+      .whereEqualTo("linkedUid", bobUid).get(Source.SERVER).await().documents.single()
+      .toObject(MessMember::class.java)!!
+
+    withTimeout(DEFAULT_TIMEOUT_MS) {
+      aliceRepo.removeMember(updatedGroup, bobMember).getOrThrow()
+    }
+    val afterRemove = firestore.collection("messGroups").document(groupId).get(Source.SERVER).await()
+      .toObject(MessGroup::class.java)!!
+    assertFalse(bobUid in afterRemove.memberUids)
+    assertTrue(bobUid in afterRemove.blockedUids)
+
+    signInTestUser("removed_bob_$suffix@test.com")
+    val rejoinAttempt = withTimeout(DEFAULT_TIMEOUT_MS) {
+      bobRepo.joinMessGroupByInviteCode(oldCode, "Bob")
+    }
+    assertTrue("Removed member must not rejoin using the old invite code", rejoinAttempt.isFailure)
+
+    signInTestUser("mgr_$suffix@test.com")
+    val newCode = withTimeout(DEFAULT_TIMEOUT_MS) {
+      aliceRepo.regenerateInviteCode(afterRemove).getOrThrow()
+    }
+    assertTrue(newCode != oldCode)
+    assertFalse(firestore.collection("messInvites").document(oldCode).get(Source.SERVER).await().exists())
+    assertTrue(firestore.collection("messInvites").document(newCode).get(Source.SERVER).await().exists())
+    assertEquals(aliceUid, firestore.collection("messGroups").document(groupId).get(Source.SERVER).await().getString("ownerUid"))
+  }
+
   private companion object {
     const val DEFAULT_TIMEOUT_MS = 6000L
     const val FLOW_TIMEOUT_MS = 4000L

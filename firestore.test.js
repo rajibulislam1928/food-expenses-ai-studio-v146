@@ -278,8 +278,13 @@ test("Members can set only their own bounded profile photo, visible to their gro
   const visible = await assertSucceeds(bobDb.collection("messGroups").doc(groupId).collection("members").doc("alice_member").get());
   if (visible.data().avatarBase64 !== "Zm9v") throw new Error("Group member photo was not visible to another member");
   await assertSucceeds(bobMember.update({ avatarBase64: "YmFy", updatedAt: pastTimestamp() }));
+  await assertSucceeds(bobMember.update({ name: "Bob Updated", avatarBase64: "bmV3", updatedAt: pastTimestamp() }));
+  const updatedBob = await assertSucceeds(aliceDb.collection("messGroups").doc(groupId).collection("members").doc("bob_member").get());
+  if (updatedBob.data().name !== "Bob Updated") throw new Error("Group member self-rename was not visible to another member");
   await assertFails(bobDb.collection("messGroups").doc(groupId).collection("members").doc("alice_member").update({ avatarBase64: "YmFy", updatedAt: pastTimestamp() }));
-  await assertFails(aliceMember.update({ name: "Changed with photo", avatarBase64: "bmV3", updatedAt: pastTimestamp() }));
+  await assertFails(bobDb.collection("messGroups").doc(groupId).collection("members").doc("alice_member").update({ name: "Hijack", updatedAt: pastTimestamp() }));
+  await assertFails(bobMember.update({ name: "Bob", canEditMealsAndExpenses: true, updatedAt: pastTimestamp() }));
+  await assertFails(aliceMember.update({ avatarBase64: "<script>alert(1)</script>", updatedAt: pastTimestamp() }));
   await assertFails(aliceMember.update({ avatarBase64: "x".repeat(90001), updatedAt: pastTimestamp() }));
 });
 
@@ -952,4 +957,205 @@ test("only enabled editors can write meals and expenses; manager can grant edit 
   await assertSucceeds(revokeBatch.commit());
   await assertFails(bobGroupRef.collection("mealEntries").doc("meal_bob_after_revoke").set(meal));
   await assertFails(bobGroupRef.collection("transactions").doc("tx_bob_after_revoke").set(transaction));
+});
+
+test("Hardened access control enforces ownership, closed-cycle locks, memberUids sync, and removed-user blocking", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const charlieDb = testEnv.authenticatedContext(CHARLIE_UID).firestore();
+  const groupId = "hardened_authz_group";
+  const createdAt = pastTimestamp();
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    const group = db.collection("messGroups").doc(groupId);
+    await group.set({
+      name: "Hardened Mess",
+      ownerUid: ALICE_UID,
+      memberUids: [ALICE_UID, BOB_UID],
+      editorUids: [ALICE_UID, BOB_UID],
+      editPermissionsInitialized: true,
+      inviteCode: "HRD123",
+      currencySymbol: "৳",
+      cycleMode: "MONTHLY",
+      activeCycleId: "cycle_open",
+      createdAt,
+      updatedAt: createdAt,
+    });
+    await db.collection("messInvites").doc("HRD123").set({
+      inviteCode: "HRD123",
+      groupId,
+      groupName: "Hardened Mess",
+      ownerUid: ALICE_UID,
+      createdAt,
+    });
+    await group.collection("cycles").doc("cycle_open").set({
+      groupId,
+      memberUids: [ALICE_UID, BOB_UID],
+      label: "Nov 2026",
+      cycleType: "MONTHLY",
+      startDateEpochDay: 20758,
+      endDateEpochDay: 20787,
+      status: "ACTIVE",
+      createdByUid: ALICE_UID,
+      createdAt,
+      updatedAt: createdAt,
+    });
+    await group.collection("cycles").doc("cycle_closed").set({
+      groupId,
+      memberUids: [ALICE_UID, BOB_UID],
+      label: "Oct 2026",
+      cycleType: "MONTHLY",
+      startDateEpochDay: 20727,
+      endDateEpochDay: 20757,
+      status: "CLOSED",
+      createdByUid: ALICE_UID,
+      createdAt,
+      updatedAt: createdAt,
+    });
+    await group.collection("transactions").doc("tx_alice_open").set({
+      groupId,
+      cycleId: "cycle_open",
+      memberUids: [ALICE_UID, BOB_UID],
+      type: "BAZAAR",
+      title: "Rice",
+      amount: 500,
+      paidByMemberId: "alice_member",
+      dateEpochDay: 20760,
+      createdByUid: ALICE_UID,
+      createdAt,
+      updatedAt: createdAt,
+    });
+    await group.collection("transactions").doc("tx_alice_closed").set({
+      groupId,
+      cycleId: "cycle_closed",
+      memberUids: [ALICE_UID, BOB_UID],
+      type: "BAZAAR",
+      title: "Closed Rice",
+      amount: 300,
+      paidByMemberId: "alice_member",
+      dateEpochDay: 20740,
+      createdByUid: ALICE_UID,
+      createdAt,
+      updatedAt: createdAt,
+    });
+    await group.collection("activityLogs").doc("log_1").set({
+      groupId,
+      cycleId: "cycle_open",
+      memberUids: [ALICE_UID, BOB_UID],
+      category: "EXPENSE",
+      action: "ADDED",
+      actorUid: ALICE_UID,
+      actorName: "Alice",
+      title: "Rice",
+      changeDetail: "৳500",
+      dateEpochDay: 20760,
+      createdAt,
+    });
+  });
+
+  // 1. User profile cannot point activeGroupId to another user's group
+  await assertFails(
+    charlieDb.collection("users").doc(CHARLIE_UID).set({
+      userId: CHARLIE_UID,
+      displayName: "Charlie",
+      email: "charlie@example.com",
+      activeGroupId: groupId,
+      createdAt,
+      updatedAt: pastTimestamp(),
+    })
+  );
+
+  // 2. Member cannot hide activityLogs/cycles/transactions from teammates by dropping UIDs from memberUids
+  const bobGroup = bobDb.collection("messGroups").doc(groupId);
+  await assertFails(bobGroup.collection("activityLogs").doc("log_1").update({ memberUids: [BOB_UID] }));
+  await assertFails(bobGroup.collection("cycles").doc("cycle_open").update({ memberUids: [BOB_UID], updatedAt: pastTimestamp() }));
+  await assertFails(bobGroup.collection("transactions").doc("tx_alice_open").update({ memberUids: [BOB_UID], updatedAt: pastTimestamp() }));
+
+  // 3. Non-author editor cannot modify another member's transaction amount
+  await assertFails(
+    bobGroup.collection("transactions").doc("tx_alice_open").update({ amount: 1, updatedAt: pastTimestamp() })
+  );
+
+  // 4. Closed cycles reject creating, modifying, or deleting mealEntries & transactions
+  await assertFails(
+    aliceDb.collection("messGroups").doc(groupId).collection("transactions").doc("tx_in_closed").set({
+      groupId,
+      cycleId: "cycle_closed",
+      memberUids: [ALICE_UID, BOB_UID],
+      type: "BAZAAR",
+      title: "Sneaky",
+      amount: 100,
+      paidByMemberId: "alice_member",
+      dateEpochDay: 20740,
+      createdByUid: ALICE_UID,
+      createdAt,
+      updatedAt: pastTimestamp(),
+    })
+  );
+  await assertFails(
+    aliceDb.collection("messGroups").doc(groupId).collection("transactions").doc("tx_alice_closed").update({
+      amount: 999,
+      updatedAt: pastTimestamp(),
+    })
+  );
+  await assertFails(
+    aliceDb.collection("messGroups").doc(groupId).collection("transactions").doc("tx_alice_closed").delete()
+  );
+
+  // 5. Revoking edit permissions blocks cycle create/update & activeCycleId switch
+  const revokeBob = aliceDb.batch();
+  revokeBob.update(aliceDb.collection("messGroups").doc(groupId), {
+    editorUids: [ALICE_UID],
+    editPermissionsInitialized: true,
+    updatedAt: pastTimestamp(),
+  });
+  await assertSucceeds(revokeBob.commit());
+  await assertFails(bobGroup.update({ activeCycleId: "cycle_closed", updatedAt: pastTimestamp() }));
+  await assertFails(
+    bobGroup.collection("cycles").doc("cycle_rogue").set({
+      groupId,
+      memberUids: [ALICE_UID, BOB_UID],
+      label: "Rogue",
+      cycleType: "MONTHLY",
+      startDateEpochDay: 20790,
+      endDateEpochDay: 20810,
+      status: "ACTIVE",
+      createdByUid: BOB_UID,
+      createdAt,
+      updatedAt: pastTimestamp(),
+    })
+  );
+  await assertFails(bobGroup.collection("cycles").doc("cycle_open").update({ status: "CLOSED", updatedAt: pastTimestamp() }));
+
+  // 6. Removed & blocked member cannot rejoin using the old invite code; owner can rotate invite code
+  await assertSucceeds(
+    aliceDb.collection("messGroups").doc(groupId).update({
+      memberUids: [ALICE_UID],
+      blockedUids: [BOB_UID],
+      updatedAt: pastTimestamp(),
+    })
+  );
+  await assertFails(
+    bobGroup.update({
+      memberUids: firebase.firestore.FieldValue.arrayUnion(BOB_UID),
+      editorUids: firebase.firestore.FieldValue.arrayUnion(ALICE_UID, BOB_UID),
+      updatedAt: pastTimestamp(),
+    })
+  );
+
+  const rotateBatch = aliceDb.batch();
+  rotateBatch.update(aliceDb.collection("messGroups").doc(groupId), {
+    inviteCode: "NEW456",
+    updatedAt: pastTimestamp(),
+  });
+  rotateBatch.set(aliceDb.collection("messInvites").doc("NEW456"), {
+    inviteCode: "NEW456",
+    groupId,
+    groupName: "Hardened Mess",
+    ownerUid: ALICE_UID,
+    createdAt: pastTimestamp(),
+  });
+  rotateBatch.delete(aliceDb.collection("messInvites").doc("HRD123"));
+  await assertSucceeds(rotateBatch.commit());
 });

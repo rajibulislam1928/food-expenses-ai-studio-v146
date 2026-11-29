@@ -15,18 +15,29 @@ Strengths:
 - Join flow validated atomically (Action C) with member/editor UID invariants.
 - Manager permissions enforced via `managerAlwaysEnabled` / `managerMemberAlwaysEnabled`.
 
-Findings:
-- `isValidMemberUidsList` only validates the first element; remaining UIDs are not individually size/charset-checked. Low risk but tighten if hardening further.
-- `avatarBase64` allows up to ~90k per member; large payloads could be abused. Consider lowering or validating.
-- `messInvites` readable by any signed-in user with a valid code (by design). Ensure codes are unguessable (current charset excludes ambiguous chars — good).
-- `editorUids` must remain a subset of `memberUids` (enforced). Good.
+Hardened (post-audit):
+- `matchesGroupMembers` enforces exact set equality between subcollection `memberUids` (`cycles`, `members`, `mealEntries`, `transactions`, `activityLogs`) and the parent `messGroups/{groupId}.memberUids`, closing arbitrary `memberUids` injection and audit-log hiding.
+- `users/{userId}.activeGroupId` validated against `messGroups` membership (`isAllowedActiveGroup`) on assignment.
+- `cycles` creation and non-closed updates require `canEditMealsAndExpenses(groupId)`; `messGroups.activeCycleId` updates require `canEditMealsAndExpenses(groupId)`.
+- `isCycleOpenForWrites` enforces the `CLOSED` cycle lock server-side for `mealEntries`, `transactions`, and `activityLogs` creates/updates/deletes (while allowing pure `memberUids` sync).
+- `transactions` updates restricted to `isGroupManager(groupId) || existing().createdByUid == request.auth.uid`.
+- Removed members are added to `blockedUids` and blocked from rejoining via Action C; managers can rotate `inviteCode` atomically (`regenerateInviteCode`).
+
+Remaining design notes:
+- `avatarBase64` allows up to ~90k chars per member and now validates Base64 charset (`^[A-Za-z0-9+/=]+$`) in `firestore.rules`.
+- `messInvites` readable by any signed-in user with a valid code (by design). Codes use an unambiguous 32-char `SecureRandom` charset and can now be rotated by the manager.
 
 ## 2. Android App Code
 
 Strengths:
-- Uses Firebase Auth (email/password + Google), Firestore, WorkManager, DataStore.
-- No hardcoded secrets found.
-- `runCatching` + `handleFirestoreError` for error reporting.
+- Uses Firebase Auth (email/password), Firestore, WorkManager, DataStore.
+- No hardcoded secrets found; `secrets-gradle-plugin` explicitly ignores `GEMINI_API_KEY`, `*API_KEY*`, `*SECRET*`, and `*TOKEN*`.
+- Login/sign-up/reset throttling and per-account lockout (`LoginThrottlePreferences` + `LoginThrottlePolicy`): progressive cooldowns on early failures, 15-minute per-account lockout after 5 failed sign-in or sign-up attempts persisted via DataStore, 60-second password-reset cooldown, and enumeration-safe auth error messages.
+- File upload/import hardening: `ProfilePhotoCodec` enforces image MIME types, 15 MB stream cap, `inJustDecodeBounds` dimension limits, and `inSampleSize` downsampling; `MemberAvatar` checks bounds before decode; `XlsxCodec.readWorkbook` enforces ZIP magic bytes, 5 MB compressed cap, 64 entries, 2 MB/entry & 10 MB total decompressed cap, `..` traversal rejection, 10,000 row limit, and DTD-disabled XML parsing.
+- Export safety: `ReportDownloader` neutralizes CSV/spreadsheet formula injection (`=`, `+`, `-`, `@`, `\t`, `\r`) on string cells while preserving numeric balances, and `XlsxCodec.escapeXml` strips invalid XML 1.0 control characters.
+- `propagateMemberUidsIfNeeded` fixed to sync only `memberUids` + `updatedAt` (no disallowed `editorUids` / `editPermissionsInitialized` fields on subcollections).
+- `MessViewModel` / `MessAppScaffold` / `LedgerScreen` / `MealsScreen` / `ExpensesScreen` enforce manager/editor UI guards (`updateGroupSettings`, `startNewCycle`, `importXlsxFromStream`, `deleteTransaction`, local cycle viewing for read-only members).
+- `android:allowBackup="false"` with explicit `backup_rules.xml` and `data_extraction_rules.xml` exclusions, and email/PII stripped from `FirestoreErrorHandler` release logs.
 
 Findings / Fixed:
 - **Join-by-invite-code (FIXED in v1.4.16):** v1.4.15 read the group document before joining, which Firestore rules reject for non-members, causing silent join failure. Fixed by removing the pre-read and using atomic `arrayUnion`.
@@ -72,34 +83,34 @@ Legend: ✅ Pass/N/A (not applicable to this stack), ⚠️ Partial, ❌ Needs a
 
 ### 01 // Injection & Input
 1. SQL Injection — ✅ N/A (Firestore NoSQL; no raw string-concatenated queries).
-2. XSS — ✅ N/A (Jetpack Compose renders text safely; no WebView or HTML injection).
+2. XSS / Formula Injection — ✅ Pass (Jetpack Compose renders text safely; CSV export neutralizes formula prefixes; XLSX XML escapes tags and strips invalid XML 1.0 control chars).
 3. CSRF — ✅ N/A (native Android app; Firebase Auth tokens, no cookie-based CSRF surface).
-4. File Upload Validation — ✅ Pass (avatar compressed to JPEG with size cap; XLSX parsed via XmlPullParser; no server-side upload endpoint).
+4. File Upload Validation — ✅ Pass (`ProfilePhotoCodec` checks image MIME, 15 MB cap, bounds, `inSampleSize`, and JPEG `<= 60 KB`; `XlsxCodec` enforces ZIP magic, 5 MB compressed / 10 MB decompressed / 64-entry / 10k-row bounds and DTD-safe parsing; `firestore.rules` validates Base64 charset `<= 90k`).
 5. SSRF — ✅ N/A (no server-side outbound fetch from the app; client-only).
 
 ### 02 // Auth & Access Control
-6. BOLA/IDOR — ✅ Pass (Firestore rules enforce `request.auth.uid in memberUids` on all group data; ownership checked server-side).
-7. Rate Limiting — ⚠️ Partial (Firebase Auth has built-in throttling; no app-level rate limit on Firestore reads). Consider Firebase App Check + budget alerts.
+6. BOLA/IDOR — ✅ Pass (Firestore rules enforce group membership, subcollection `matchesGroupMembers`, `users.activeGroupId` membership, creator/manager update+delete on `transactions`, and `blockedUids` on rejoin).
+7. Rate Limiting — ⚠️ Partial (Client enforces progressive throttling + 5-failure 15-min per-account lockout + 60s reset cooldown; server-side Identity Platform blocking + Firebase App Check still needed in Console to block direct REST calls).
 8. Secure Password Hashing — ✅ N/A (delegated to Firebase Auth).
 9. MFA — ⚠️ Optional (Firebase supports MFA; not enabled in app). Enable for admin/manager if desired.
-10. Server-Side Permissions — ✅ Pass (RBAC enforced in Firestore rules; UI checks are cosmetic only).
-11. Row Level Security — ✅ Pass (Firestore security rules act as RLS; tested by MessRepositoryRuleTest).
+10. Server-Side Permissions — ✅ Pass (RBAC, `CLOSED` cycle lock, and `blockedUids` enforced in `firestore.rules`; UI checks match).
+11. Row Level Security — ✅ Pass (Firestore security rules act as RLS; covered by `firestore.test.js` and `MessRepositoryRuleTest`).
 
 ### 03 // Secrets & Tokens
 12. JWT Secret Security — ✅ N/A (Firebase manages ID tokens; app uses short-lived tokens via SDK).
-13. Server-Side API Keys — ⚠️ Partial (`google-services.json` is client config with a public API key; restrict it in Google Cloud Console by package name + SHA-1).
-14. Zero LocalStorage Tokens — ✅ Pass (tokens handled by Firebase SDK, not in app SharedPreferences as plaintext).
+13. Server-Side API Keys — ⚠️ Partial (`secrets-gradle-plugin` ignores `GEMINI_API_KEY`/`*API_KEY*`/`*SECRET*`/`*TOKEN*`; `google-services.json` public client key still needs Google Cloud Console package + SHA-1 + API restrictions).
+14. Zero LocalStorage Tokens — ✅ Pass (tokens handled by Firebase SDK; `allowBackup="false"` and explicit backup/transfer exclusions configured).
 15. No Default Credentials — ✅ Pass (no default admin/test accounts shipped).
 
 ### 04 // Config & Hygiene
 16. Strict CORS — ✅ N/A (no custom HTTP server/CORS surface in the app).
 17. Webhook Signatures — ✅ N/A (no inbound webhooks in the app).
 18. Disable Source Maps — ✅ N/A (Android release build; no JS source maps).
-19. Clean Production Logs — ⚠️ Partial (Log.w calls exist; ensure no PII/tokens logged. Review `MessViewModel` logging).
-20. Dependency Patching — ⚠️ Action (run Gradle dependency updates + `npm audit` not applicable; use Gradle `dependencyUpdates` and check CVEs for Firebase/Compose).
+19. Clean Production Logs — ✅ Pass (`FirestoreErrorHandler` scrubs email/PII and gates debug details behind `BuildConfig.DEBUG`).
+20. Dependency Patching — ⚠️ Action (run Gradle dependency updates and check CVEs for Firebase/Compose before release).
 
 ### Action items
-- Restrict the Firebase API key in Google Cloud Console (package + SHA-1).
-- Enable Firebase App Check for production.
-- Review logging statements for PII.
-- Run dependency vulnerability scan before each release.
+- Restrict the Firebase API key in Google Cloud Console (package + SHA-1 + allowed APIs).
+- Enable Firebase App Check (Play Integrity) for production.
+- Enable Email Enumeration Protection and (if needed) Identity Platform auth blocking/throttling in Firebase Console.
+- Run CI offline tests (`gradle :app:testDebugUnitTest`), Firestore emulator rules tests (`node --test firestore.test.js`), and dependency scan before release.

@@ -1,0 +1,113 @@
+package com.example.ui.screens
+
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextReplacement
+import com.example.ui.theme.MessExpenseTheme
+import com.example.update.AppUpdateReleaseInfo
+import com.example.update.AppUpdateUiState
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36])
+class ProfileScreenTest {
+  @get:Rule val composeRule = createComposeRule()
+
+  private val onePixelPng =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a1WQAAAAASUVORK5CYII="
+
+  @Test
+  fun profileScreen_viewAndChangePhoto_editName_gmail_update_signOut() {
+    var savedName: String? = null
+    var pickPhotoCalls = 0
+    var removePhotoCalls = 0
+    var googleSignInCalls = 0
+    var checkUpdateCalls = 0
+    var downloadReleaseCalled: AppUpdateReleaseInfo? = null
+    var signOutCalls = 0
+
+    val release =
+      AppUpdateReleaseInfo(
+        tagName = "v1.4.17",
+        versionName = "1.4.17",
+        htmlUrl = "https://github.com/rajibulislam1928/food-expenses-ai-studio-v146/releases/tag/v1.4.17",
+        releaseNotes = "Liquid Glass UI & Profile page",
+        apkAssetName = "mess-expense-v1.4.17.apk",
+        apkDownloadUrl = "https://github.com/rajibulislam1928/food-expenses-ai-studio-v146/releases/download/v1.4.17/mess-expense-v1.4.17.apk",
+        apkSizeBytes = 10_000_000L,
+        publishedAt = null,
+      )
+
+    composeRule.setContent {
+      MessExpenseTheme {
+        ProfileScreen(
+          displayName = "Rajibul",
+          email = "rajibul@gmail.com",
+          photoBase64 = onePixelPng,
+          isGoogleLinked = false,
+          canUpdatePhoto = true,
+          isBusy = false,
+          currentVersionName = "1.4.16",
+          appUpdateState = AppUpdateUiState.UpdateAvailable(release),
+          lastSyncedMillis = 1_700_000_000_000L,
+          onNavigateBack = {},
+          onPickPhoto = { pickPhotoCalls++ },
+          onRemovePhoto = { removePhotoCalls++ },
+          onSaveName = { savedName = it },
+          onSignInOrSwitchGoogle = { googleSignInCalls++ },
+          onCheckForUpdates = { checkUpdateCalls++ },
+          onDownloadAndInstallUpdate = { downloadReleaseCalled = it },
+          onInstallReadyApk = { _, _ -> },
+          onOpenReleasePage = {},
+          onSignOut = { signOutCalls++ },
+        )
+      }
+    }
+
+    // 1. View enlarged photo & close
+    composeRule.onNodeWithTag("profile_view_photo_button").performClick()
+    composeRule.onNodeWithTag("profile_photo_preview_image").fetchSemanticsNode()
+    composeRule.onNodeWithTag("profile_photo_preview_close").performClick()
+    composeRule.onAllNodesWithTag("profile_photo_preview_image").assertCountEquals(0)
+
+    // 2. Change & remove photo
+    composeRule.onNodeWithTag("profile_change_photo_button").performClick()
+    assertEquals(1, pickPhotoCalls)
+    composeRule.onNodeWithTag("profile_remove_photo_button").performClick()
+    assertEquals(1, removePhotoCalls)
+
+    // 3. Name saved state -> edit -> save
+    composeRule.onNodeWithTag("profile_name_saved_badge").fetchSemanticsNode()
+    composeRule.onNodeWithTag("profile_save_name_button").assertIsNotEnabled()
+    composeRule.onNodeWithTag("profile_name_field").performTextReplacement("Rajibul Updated")
+    composeRule.onNodeWithTag("profile_save_name_button").assertIsEnabled().performClick()
+    assertEquals("Rajibul Updated", savedName)
+
+    // 4. Sign in Gmail
+    composeRule.onNodeWithText("rajibul@gmail.com").fetchSemanticsNode()
+    composeRule.onNodeWithTag("profile_google_signin_button").performClick()
+    assertEquals(1, googleSignInCalls)
+
+    // 5. Update flow
+    composeRule.onNodeWithTag("profile_download_update_button").performClick()
+    assertEquals("v1.4.17", downloadReleaseCalled?.tagName)
+    assertEquals(0, checkUpdateCalls)
+
+    // 6. Sign out
+    composeRule.onNodeWithTag("profile_sign_out_button").performClick()
+    assertEquals(1, signOutCalls)
+    assertTrue(pickPhotoCalls > 0)
+  }
+}

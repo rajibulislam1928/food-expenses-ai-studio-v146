@@ -9,6 +9,7 @@ import com.example.data.model.MessTransaction
 import com.example.data.model.TransactionType
 import com.example.domain.CycleSummary
 import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.io.OutputStream
 import java.time.LocalDate
@@ -45,6 +46,12 @@ data class ImportedWorkbookData(
  * XmlPullParser APIs so multi-sheet Excel exports work offline with zero dependency bloat.
  */
 object XlsxCodec {
+
+  private const val MAX_COMPRESSED_XLSX_BYTES = 5 * 1024 * 1024
+  private const val MAX_ZIP_ENTRIES = 64
+  private const val MAX_ENTRY_UNCOMPRESSED_BYTES = 2 * 1024 * 1024
+  private const val MAX_TOTAL_UNCOMPRESSED_BYTES = 10 * 1024 * 1024
+  private const val MAX_SHEET_ROWS = 10_000
 
   private data class SheetData(val name: String, val rows: List<List<Any>>)
 
@@ -206,17 +213,83 @@ object XlsxCodec {
     }
   }
 
+  private fun readBoundedStream(stream: InputStream, maxBytes: Int, tooLargeMessage: String): ByteArray {
+    val buffer = ByteArray(8192)
+    val out = ByteArrayOutputStream()
+    var total = 0
+    while (true) {
+      val read = stream.read(buffer)
+      if (read < 0) break
+      total += read
+      if (total > maxBytes) throw IllegalArgumentException(tooLargeMessage)
+      out.write(buffer, 0, read)
+    }
+    return out.toByteArray()
+  }
+
+  private fun hasZipMagicHeader(bytes: ByteArray): Boolean =
+    bytes.size >= 4 &&
+      bytes[0] == 0x50.toByte() &&
+      bytes[1] == 0x4B.toByte() &&
+      bytes[2] == 0x03.toByte() &&
+      bytes[3] == 0x04.toByte()
+
+  private fun newSafePullParser(): XmlPullParser =
+    Xml.newPullParser().apply {
+      runCatching { setFeature("http://xmlpull.org/v1/doc/features.html#process-docdecl", false) }
+      runCatching { setFeature("http://xmlpull.org/v1/doc/features.html#validation", false) }
+    }
+
   fun readWorkbook(inputStream: InputStream): ImportedWorkbookData {
+    val archiveBytes =
+      readBoundedStream(
+        inputStream,
+        MAX_COMPRESSED_XLSX_BYTES,
+        "Workbook file is too large (max 5 MB).",
+      )
+    if (!hasZipMagicHeader(archiveBytes)) {
+      throw IllegalArgumentException("Please select a valid .xlsx Excel workbook.")
+    }
+
     val entries = mutableMapOf<String, ByteArray>()
-    ZipInputStream(inputStream).use { zip ->
+    var entryCount = 0
+    var totalUncompressedBytes = 0
+    ZipInputStream(ByteArrayInputStream(archiveBytes)).use { zip ->
       var entry = zip.nextEntry
       while (entry != null) {
+        entryCount += 1
+        if (entryCount > MAX_ZIP_ENTRIES) {
+          throw IllegalArgumentException("Workbook contains too many archive entries.")
+        }
+        val cleanName = entry.name.replace('\\', '/').trimStart('/')
+        if (cleanName.split('/').any { it == ".." }) {
+          throw IllegalArgumentException("Workbook contains an invalid archive path.")
+        }
         if (!entry.isDirectory) {
-          entries[entry.name] = zip.readBytes()
+          val remainingBudget = MAX_TOTAL_UNCOMPRESSED_BYTES - totalUncompressedBytes
+          val entryBudget = minOf(MAX_ENTRY_UNCOMPRESSED_BYTES, remainingBudget)
+          val entryBytes =
+            readBoundedStream(
+              zip,
+              entryBudget,
+              "Workbook archive exceeds uncompressed safety limits.",
+            )
+          totalUncompressedBytes += entryBytes.size
+          if (cleanName.endsWith(".xml", ignoreCase = true) ||
+            cleanName.endsWith(".rels", ignoreCase = true)
+          ) {
+            entries[cleanName] = entryBytes
+          }
         }
         zip.closeEntry()
         entry = zip.nextEntry
       }
+    }
+
+    if (!entries.containsKey("xl/workbook.xml") &&
+      entries.keys.none { it.startsWith("xl/worksheets/") }
+    ) {
+      throw IllegalArgumentException("The selected file is not a valid .xlsx Excel workbook.")
     }
 
     val sharedStrings =
@@ -314,7 +387,7 @@ object XlsxCodec {
 
   private fun parseSharedStrings(bytes: ByteArray): List<String> {
     val result = mutableListOf<String>()
-    val parser = Xml.newPullParser()
+    val parser = newSafePullParser()
     parser.setInput(ByteArrayInputStream(bytes), "UTF-8")
     var inSi = false
     val current = StringBuilder()
@@ -354,14 +427,14 @@ object XlsxCodec {
       )
     }
     val relsMap = mutableMapOf<String, String>()
-    val relParser = Xml.newPullParser()
+    val relParser = newSafePullParser()
     relParser.setInput(ByteArrayInputStream(relsBytes), "UTF-8")
     var relEvent = relParser.eventType
     while (relEvent != XmlPullParser.END_DOCUMENT) {
       if (relEvent == XmlPullParser.START_TAG && relParser.name == "Relationship") {
         val id = relParser.getAttributeValue(null, "Id")
-        val target = relParser.getAttributeValue(null, "Target")?.trimStart('/')
-        if (id != null && target != null) {
+        val target = relParser.getAttributeValue(null, "Target")?.replace('\\', '/')?.trimStart('/')
+        if (id != null && target != null && target.split('/').none { it == ".." }) {
           relsMap[id] = if (target.startsWith("xl/")) target else "xl/$target"
         }
       }
@@ -369,7 +442,7 @@ object XlsxCodec {
     }
 
     val result = linkedMapOf<String, String>()
-    val wbParser = Xml.newPullParser()
+    val wbParser = newSafePullParser()
     wbParser.setInput(ByteArrayInputStream(workbookBytes), "UTF-8")
     var wbEvent = wbParser.eventType
     while (wbEvent != XmlPullParser.END_DOCUMENT) {
@@ -390,7 +463,7 @@ object XlsxCodec {
 
   private fun parseSheetRows(bytes: ByteArray, sharedStrings: List<String>): List<List<String>> {
     val rows = mutableListOf<List<String>>()
-    val parser = Xml.newPullParser()
+    val parser = newSafePullParser()
     parser.setInput(ByteArrayInputStream(bytes), "UTF-8")
     var currentRow = mutableListOf<String>()
     var cellType: String? = null
@@ -425,7 +498,12 @@ object XlsxCodec {
               }
               currentRow.add(resolved)
             }
-            "row" -> rows.add(currentRow)
+            "row" -> {
+              if (rows.size >= MAX_SHEET_ROWS) {
+                throw IllegalArgumentException("Workbook exceeds the maximum supported row count ($MAX_SHEET_ROWS).")
+              }
+              rows.add(currentRow)
+            }
           }
         }
       }
@@ -531,7 +609,15 @@ $sheetRels
         val ref = "${columnLetter(colIdx)}$r"
         val style = if (rowIdx == 0) """ s="1"""" else ""
         when (value) {
-          is Number -> sb.append("""<c r="$ref"$style><v>${value.toDouble()}</v></c>""")
+          is Number -> {
+            val numeric = value.toDouble()
+            if (numeric.isFinite()) {
+              sb.append("""<c r="$ref"$style><v>$numeric</v></c>""")
+            } else {
+              val text = escapeXml(value.toString())
+              sb.append("""<c r="$ref"$style t="inlineStr"><is><t>$text</t></is></c>""")
+            }
+          }
           else -> {
             val text = escapeXml(value.toString())
             sb.append("""<c r="$ref"$style t="inlineStr"><is><t>$text</t></is></c>""")
@@ -554,8 +640,17 @@ $sheetRels
     return sb.reverse().toString()
   }
 
+  private fun stripInvalidXmlChars(raw: String): String =
+    buildString(raw.length) {
+      for (ch in raw) {
+        if (ch == '\t' || ch == '\n' || ch == '\r' || (ch in '\u0020'..'\uD7FF') || (ch in '\uE000'..'\uFFFD')) {
+          append(ch)
+        }
+      }
+    }
+
   private fun escapeXml(raw: String): String =
-    raw
+    stripInvalidXmlChars(raw)
       .replace("&", "&amp;")
       .replace("<", "&lt;")
       .replace(">", "&gt;")

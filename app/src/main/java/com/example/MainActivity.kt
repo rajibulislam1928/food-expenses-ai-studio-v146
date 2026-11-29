@@ -168,7 +168,7 @@ private fun MainFeatureScreen(
     userEmail = user.email ?: "",
     onSignOut = {
       MessBackgroundSyncWorker.cancelPeriodic(context.applicationContext)
-      signOutUser()
+      signOutUser(context.applicationContext)
     },
   )
 }
