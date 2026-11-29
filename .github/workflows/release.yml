@@ -94,7 +94,22 @@ jobs:
             fi
           done
 
-      - name: Run all Firestore rules, emulator, unit, and Robolectric tests
+      - name: Run offline unit and Robolectric tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          gradle :app:testDebugUnitTest \
+            --tests "com.example.ExampleUnitTest" \
+            --tests "com.example.ExampleRobolectricTest" \
+            --tests "com.example.auth.*" \
+            --tests "com.example.data.preferences.*" \
+            --tests "com.example.domain.*" \
+            --tests "com.example.notifications.*" \
+            --tests "com.example.data.repository.MessRepositoryCycleBoundsTest" \
+            --tests "com.example.update.*" \
+            --tests "com.example.ui.*"
+
+      - name: Run Firestore rules and emulator repository tests
         shell: bash
         run: |
           set -euo pipefail
@@ -104,7 +119,7 @@ jobs:
           PATH="$FB_TEST_DIR/node_modules/.bin:$PATH" \
           NODE_PATH="$FB_TEST_DIR/node_modules" \
           firebase emulators:exec --project demo-no-project --only auth,firestore \
-            "node --test firestore.test.js && gradle :app:testDebugUnitTest"
+            "node --test firestore.test.js && env -u HTTP_PROXY -u HTTPS_PROXY -u http_proxy -u https_proxy -u JAVA_TOOL_OPTIONS gradle :app:testDebugUnitTest --tests 'com.example.data.repository.MessRepositoryRuleTest'"
 
       - name: Decrypt and build signed release artifacts
         shell: bash
