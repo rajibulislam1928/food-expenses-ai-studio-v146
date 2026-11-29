@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag_name:
-        description: 'Release tag name (e.g. v1.4.6)'
+        description: 'Release tag name (e.g. v1.4.17)'
         required: true
-        default: 'v1.4.15'
+        default: 'v1.4.17'
 
 permissions:
   contents: write
@@ -101,10 +101,12 @@ jobs:
           gradle :app:testDebugUnitTest \
             --tests "com.example.ExampleUnitTest" \
             --tests "com.example.ExampleRobolectricTest" \
+            --tests "com.example.auth.*" \
             --tests "com.example.data.preferences.*" \
             --tests "com.example.domain.*" \
             --tests "com.example.notifications.*" \
             --tests "com.example.data.repository.MessRepositoryCycleBoundsTest" \
+            --tests "com.example.update.*" \
             --tests "com.example.ui.*"
 
       - name: Decrypt and build signed release artifacts
@@ -228,7 +230,8 @@ jobs:
           echo "Verifying APK signature with $APKSIGNER..."
           APK_VERIFY_OUTPUT="$("$APKSIGNER" verify --verbose --print-certs "$APK_PATH")"
           echo "$APK_VERIFY_OUTPUT"
-          if echo "$APK_VERIFY_OUTPUT" | grep -qi "CN=Android Debug"; then
+          APK_VERIFY_LOWER="${APK_VERIFY_OUTPUT,,}"
+          if [[ "$APK_VERIFY_LOWER" == *"cn=android debug"* ]]; then
             echo "Error: Release APK is signed with the Android Debug certificate; refusing to publish."
             exit 1
           fi
@@ -241,11 +244,12 @@ jobs:
           echo "Verifying AAB signature with jarsigner..."
           AAB_VERIFY_OUTPUT="$(jarsigner -verify -verbose:summary -certs "$AAB_PATH")"
           echo "$AAB_VERIFY_OUTPUT"
-          if ! echo "$AAB_VERIFY_OUTPUT" | grep -q "jar verified." || echo "$AAB_VERIFY_OUTPUT" | grep -qi "jar is unsigned"; then
+          AAB_VERIFY_LOWER="${AAB_VERIFY_OUTPUT,,}"
+          if [[ "$AAB_VERIFY_LOWER" != *"jar verified."* ]] || [[ "$AAB_VERIFY_LOWER" == *"jar is unsigned"* ]]; then
             echo "Error: Release AAB signature verification failed."
             exit 1
           fi
-          if echo "$AAB_VERIFY_OUTPUT" | grep -qi "CN=Android Debug"; then
+          if [[ "$AAB_VERIFY_LOWER" == *"cn=android debug"* ]]; then
             echo "Error: Release AAB is signed with the Android Debug certificate; refusing to publish."
             exit 1
           fi
@@ -270,14 +274,13 @@ jobs:
           path: release-artifacts/*
           retention-days: 7
 
-      - name: Publish Stable GitHub Release
-        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
+      - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.tag_info.outputs.tag }}
           name: "Food Expenses ${{ steps.tag_info.outputs.tag }}"
           draft: false
-          prerelease: false
+          prerelease: true
           generate_release_notes: true
           files: |
             release-artifacts/*
