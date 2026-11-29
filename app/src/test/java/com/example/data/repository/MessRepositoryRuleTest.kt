@@ -629,6 +629,10 @@ class MessRepositoryRuleTest : FirestoreEmulatorTestBase() {
     val group = firestore.collection("messGroups").document(groupId).get(Source.SERVER).await()
       .toObject(MessGroup::class.java)!!
 
+    val membersCol = firestore.collection("messGroups").document(groupId).collection("members")
+    val aliceMember = membersCol.whereArrayContains("memberUids", aliceUid)
+      .get(Source.SERVER).await().toObjects(MessMember::class.java).first { it.linkedUid == aliceUid }
+
     val bobUid = signInTestUser("rename_bob_$suffix@test.com")
     val bobRepo = MessRepository(firestore, auth)
     bobRepo.ensureUserProfile("Bob", "bob_$suffix@test.com").getOrThrow()
@@ -636,11 +640,8 @@ class MessRepositoryRuleTest : FirestoreEmulatorTestBase() {
       bobRepo.joinMessGroupByInviteCode(group.inviteCode, "Bob").getOrThrow()
     }
 
-    val membersCol = firestore.collection("messGroups").document(groupId).collection("members")
-    val allMembers = membersCol.whereArrayContains("memberUids", bobUid)
-      .get(Source.SERVER).await().toObjects(MessMember::class.java)
-    val bobMember = allMembers.first { it.linkedUid == bobUid }
-    val aliceMember = allMembers.first { it.linkedUid == aliceUid }
+    val bobMember = membersCol.whereArrayContains("memberUids", bobUid)
+      .get(Source.SERVER).await().toObjects(MessMember::class.java).first { it.linkedUid == bobUid }
 
     // Regular member renames themselves independently without PERMISSION_DENIED
     withTimeout(DEFAULT_TIMEOUT_MS) {
