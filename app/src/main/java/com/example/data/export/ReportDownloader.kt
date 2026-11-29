@@ -189,10 +189,11 @@ object ReportDownloader {
 
   internal fun sanitizeCsvCell(cell: Any): String {
     val raw = cell.toString()
+    val firstTrimmed = raw.trimStart().firstOrNull()
     val neutralized =
       if (cell !is Number && raw.isNotEmpty() &&
         (raw[0] in charArrayOf('=', '+', '-', '@', '\t', '\r') ||
-          raw.trimStart().firstOrNull() in charArrayOf('=', '+', '-', '@'))
+          (firstTrimmed != null && firstTrimmed in charArrayOf('=', '+', '-', '@')))
       ) {
         "'$raw"
       } else {

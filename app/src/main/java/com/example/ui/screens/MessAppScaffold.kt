@@ -668,7 +668,11 @@ private fun MessDashboardContent(
               Modifier
                 .fillMaxHeight()
                 .background(glassFillBrush(isDark = isDark, emphasized = false))
-                .border(1.dp, glassSpecularBorderBrush(isDark = isDark)),
+                .border(
+                  1.dp,
+                  glassSpecularBorderBrush(isDark = isDark),
+                  androidx.compose.ui.graphics.RectangleShape,
+                ),
             containerColor = Color.Transparent,
           ) {
             Spacer(modifier = Modifier.height(12.dp))

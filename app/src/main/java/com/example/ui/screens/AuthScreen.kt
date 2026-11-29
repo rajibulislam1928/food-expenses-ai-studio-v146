@@ -2,7 +2,6 @@ package com.example.ui.screens
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.foundation.Image
@@ -211,7 +210,7 @@ fun AuthScreen(
               modifier = Modifier.size(48.dp),
             )
             val loadedBitmap = heroBitmap
-            AnimatedVisibility(
+            androidx.compose.animation.AnimatedVisibility(
               visible = loadedBitmap != null,
               enter = fadeIn(tween(220)),
               modifier = Modifier.fillMaxSize(),
