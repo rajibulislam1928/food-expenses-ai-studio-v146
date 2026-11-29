@@ -2,7 +2,9 @@ package com.example.ui.theme
 
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AddHome
+import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.GroupAdd
+import androidx.compose.material.icons.filled.Restaurant
 import androidx.compose.material3.Text
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -58,6 +60,17 @@ class LiquidGlassTogglesTest {
               selectedIndex = segmentIndex,
               onSelect = { segmentIndex = it },
             )
+            LiquidGlassBottomNavBar(
+              items =
+                listOf(
+                  LiquidNavItem("Overview", Icons.Filled.Dashboard, segmentIndex == 0, "test_nav_0") {
+                    segmentIndex = 0
+                  },
+                  LiquidNavItem("Meals", Icons.Filled.Restaurant, segmentIndex == 1, "test_nav_1") {
+                    segmentIndex = 1
+                  },
+                ),
+            )
           }
         }
       }
@@ -72,5 +85,8 @@ class LiquidGlassTogglesTest {
     composeRule.onNodeWithTag("test_seg_0").assertIsSelected()
     composeRule.onNodeWithTag("test_seg_1").performClick()
     assertEquals(1, segmentIndex)
+    composeRule.onNodeWithTag("test_nav_1").assertIsSelected()
+    composeRule.onNodeWithTag("test_nav_0").performClick()
+    assertEquals(0, segmentIndex)
   }
 }

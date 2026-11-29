@@ -191,12 +191,12 @@ fun ProfileScreen(
     ) {
       Column(
         modifier = Modifier.widthIn(max = 600.dp).fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
       ) {
         // 1. Profile Photo Card (View + Change + Remove)
         LiquidGlassCard(
           modifier = Modifier.fillMaxWidth(),
-          cornerRadius = 28.dp,
+          cornerRadius = 18.dp,
           emphasized = true,
         ) {
           Column(
@@ -294,7 +294,7 @@ fun ProfileScreen(
         // 2. Member Name Card (Change Name + Saved state)
         LiquidGlassCard(
           modifier = Modifier.fillMaxWidth(),
-          cornerRadius = 24.dp,
+          cornerRadius = 18.dp,
         ) {
           Row(
             modifier = Modifier.fillMaxWidth(),
@@ -373,7 +373,7 @@ fun ProfileScreen(
         // 3. Gmail Account / Sign In with Gmail Card
         LiquidGlassCard(
           modifier = Modifier.fillMaxWidth(),
-          cornerRadius = 24.dp,
+          cornerRadius = 18.dp,
         ) {
           Row(
             modifier = Modifier.fillMaxWidth(),
@@ -454,7 +454,7 @@ fun ProfileScreen(
         // 4. App Update Flow Card
         LiquidGlassCard(
           modifier = Modifier.fillMaxWidth(),
-          cornerRadius = 24.dp,
+          cornerRadius = 18.dp,
         ) {
           Row(
             modifier = Modifier.fillMaxWidth(),
@@ -637,7 +637,7 @@ fun ProfileScreen(
         // 5. Sign Out Card
         LiquidGlassCard(
           modifier = Modifier.fillMaxWidth(),
-          cornerRadius = 24.dp,
+          cornerRadius = 18.dp,
           tint = negativeColor,
         ) {
           Button(

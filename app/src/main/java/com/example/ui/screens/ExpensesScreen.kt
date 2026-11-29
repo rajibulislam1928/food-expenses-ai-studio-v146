@@ -120,8 +120,8 @@ fun ExpensesScreen(
 
   LazyColumn(
     modifier = Modifier.fillMaxSize(),
-    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 92.dp),
-    verticalArrangement = Arrangement.spacedBy(12.dp),
+    contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 92.dp),
+    verticalArrangement = Arrangement.spacedBy(10.dp),
   ) {
     item {
       AnimatedVisibility(
@@ -254,7 +254,7 @@ private fun ExpenseCyclePoolBanner(
 
   LiquidGlassSurfaceCard(
     modifier = Modifier.fillMaxWidth().testTag("expense_cycle_pool_banner"),
-    shape = RoundedCornerShape(20.dp),
+    shape = RoundedCornerShape(16.dp),
     tint = if (isOverdrawn) contentColor else MaterialTheme.colorScheme.primary,
   ) {
     Column(
@@ -343,7 +343,7 @@ private fun TransactionRowCard(
 
   LiquidGlassSurfaceCard(
     modifier = Modifier.fillMaxWidth(),
-    shape = RoundedCornerShape(20.dp),
+    shape = RoundedCornerShape(16.dp),
   ) {
     Row(
       modifier = Modifier.fillMaxWidth().padding(14.dp),

@@ -52,8 +52,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.OutlinedButton
@@ -105,9 +103,11 @@ import com.example.ui.MessTab
 import com.example.ui.MessUiState
 import com.example.ui.MessViewModel
 import com.example.ui.theme.LiquidGlassBackdrop
+import com.example.ui.theme.LiquidGlassBottomNavBar
 import com.example.ui.theme.LiquidGlassCard
 import com.example.ui.theme.LiquidGlassPill
 import com.example.ui.theme.LiquidGlassToggleChip
+import com.example.ui.theme.LiquidNavItem
 import com.example.update.AppUpdateUiState
 import java.time.LocalDate
 import java.util.Locale
@@ -629,28 +629,18 @@ private fun MessDashboardContent(
       },
       bottomBar = {
         if (!isWideLayout) {
-          NavigationBar(
-            containerColor = MaterialTheme.colorScheme.surface,
-            tonalElevation = 3.dp,
-          ) {
-            navItems.forEach { item ->
-              val label = stringResource(item.labelRes)
-              NavigationBarItem(
-                selected = selectedTab == item.tab,
-                onClick = { viewModel.selectTab(item.tab) },
-                icon = { Icon(item.icon, contentDescription = label) },
-                label = {
-                  Text(
-                    text = label,
-                    maxLines = 1,
-                    softWrap = false,
-                    overflow = TextOverflow.Ellipsis,
-                  )
-                },
-                modifier = Modifier.testTag(item.testTag),
-              )
-            }
-          }
+          LiquidGlassBottomNavBar(
+            items =
+              navItems.map { item ->
+                LiquidNavItem(
+                  label = stringResource(item.labelRes),
+                  icon = item.icon,
+                  selected = selectedTab == item.tab,
+                  testTag = item.testTag,
+                  onClick = { viewModel.selectTab(item.tab) },
+                )
+              },
+          )
         }
       },
       floatingActionButton = {

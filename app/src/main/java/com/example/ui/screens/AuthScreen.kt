@@ -178,12 +178,12 @@ fun AuthScreen(
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 20.dp, vertical = 20.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(18.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
       ) {
-        // Hero Liquid Glass Showcase
+        // Hero Showcase Card
         LiquidGlassCard(
           modifier = Modifier.fillMaxWidth(),
-          cornerRadius = 28.dp,
+          cornerRadius = 18.dp,
           contentPadding = PaddingValues(0.dp),
           emphasized = true,
         ) {
@@ -191,7 +191,7 @@ fun AuthScreen(
             modifier =
               Modifier
                 .fillMaxWidth()
-                .height(176.dp)
+                .height(144.dp)
                 .background(
                   Brush.linearGradient(
                     listOf(
@@ -254,8 +254,8 @@ fun AuthScreen(
         // Primary Sign-In Card (Gmail primary + Email/Password fallback)
         LiquidGlassCard(
           modifier = Modifier.fillMaxWidth(),
-          cornerRadius = 26.dp,
-          contentPadding = PaddingValues(20.dp),
+          cornerRadius = 18.dp,
+          contentPadding = PaddingValues(18.dp),
           emphasized = true,
         ) {
           Text(
@@ -319,7 +319,7 @@ fun AuthScreen(
               ) {
                 Text(
                   text = "G",
-                  color = Color(0xFF0F5A8A),
+                  color = MaterialTheme.colorScheme.primary,
                   style = MaterialTheme.typography.labelLarge,
                   fontWeight = FontWeight.ExtraBold,
                 )
@@ -647,11 +647,11 @@ fun AuthScreen(
           }
         }
 
-        // Highlights Glass Card
+        // Highlights Card
         LiquidGlassCard(
           modifier = Modifier.fillMaxWidth(),
-          cornerRadius = 24.dp,
-          contentPadding = PaddingValues(18.dp),
+          cornerRadius = 18.dp,
+          contentPadding = PaddingValues(16.dp),
         ) {
           Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             FeatureRow(

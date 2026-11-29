@@ -106,16 +106,16 @@ fun OverviewScreen(
 
   LazyColumn(
     modifier = Modifier.fillMaxSize(),
-    contentPadding = PaddingValues(16.dp),
-    verticalArrangement = Arrangement.spacedBy(16.dp),
+    contentPadding = PaddingValues(14.dp),
+    verticalArrangement = Arrangement.spacedBy(12.dp),
   ) {
-    // 1. Hero Live Meal Rate Card
+    // 1. Hero Live Meal Rate Card (Emerald Green + Metallic Charcoal)
     item {
       LiquidGlassSurfaceCard(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(28.dp),
+        shape = RoundedCornerShape(20.dp),
         emphasized = true,
-        elevation = 12.dp,
+        elevation = 2.dp,
       ) {
         Box(
           modifier =
@@ -124,15 +124,15 @@ fun OverviewScreen(
                 Brush.linearGradient(
                   colors =
                     if (isDark) {
-                      listOf(Color(0xFF0E3958).copy(alpha = 0.90f), Color(0xFF082034).copy(alpha = 0.85f))
+                      listOf(Color(0xFF0E3E2E), Color(0xFF172024))
                     } else {
-                      listOf(Color(0xFF0F5A8A).copy(alpha = 0.92f), Color(0xFF0B3C61).copy(alpha = 0.88f))
+                      listOf(Color(0xFF0B6E4F), Color(0xFF184E43))
                     }
                 )
               )
-              .padding(22.dp)
+              .padding(18.dp)
         ) {
-          Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+          Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
             Row(
               modifier = Modifier.fillMaxWidth(),
               horizontalArrangement = Arrangement.SpaceBetween,
@@ -142,7 +142,7 @@ fun OverviewScreen(
                 Text(
                   text = "LIVE MEAL RATE",
                   style = MaterialTheme.typography.labelMedium,
-                  color = Color(0xFFA7F3D0),
+                  color = Color(0xFFC9F7E2),
                 )
                 Text(
                   text = "${MessCalculator.formatAmount(summary.mealRate, currency)} / meal",
@@ -425,7 +425,7 @@ private fun HeroStatPill(
       Text(
         text = label,
         style = MaterialTheme.typography.labelSmall,
-        color = Color(0xFFD1FAE5),
+        color = Color(0xFFC9F7E2),
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,
       )
@@ -472,12 +472,12 @@ private fun PersonalStandingCard(
 ) {
   LiquidGlassSurfaceCard(
     modifier = modifier,
-    shape = RoundedCornerShape(22.dp),
+    shape = RoundedCornerShape(16.dp),
     emphasized = true,
   ) {
     Column(
-      modifier = Modifier.padding(18.dp),
-      verticalArrangement = Arrangement.spacedBy(10.dp),
+      modifier = Modifier.padding(16.dp),
+      verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
       Row(
         modifier = Modifier.fillMaxWidth(),
@@ -557,11 +557,11 @@ private fun CycleCostBreakdownCard(
 ) {
   LiquidGlassSurfaceCard(
     modifier = modifier,
-    shape = RoundedCornerShape(22.dp),
+    shape = RoundedCornerShape(16.dp),
     emphasized = true,
   ) {
     Column(
-      modifier = Modifier.padding(18.dp),
+      modifier = Modifier.padding(16.dp),
       verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
       Row(
@@ -622,7 +622,7 @@ private fun MemberStandingPreviewRow(
 
   LiquidGlassSurfaceCard(
     modifier = Modifier.fillMaxWidth().clickable(onClick = onClick),
-    shape = RoundedCornerShape(20.dp),
+    shape = RoundedCornerShape(16.dp),
   ) {
     Column(
       modifier = Modifier.padding(14.dp),

@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -114,9 +115,9 @@ fun glassSpecularBorderBrush(
     accentTint?.copy(alpha = if (isDark) 0.58f else 0.55f)
       ?: if (isDark) Color.White.copy(alpha = 0.28f) else Color.White.copy(alpha = 0.95f)
   val mid =
-    if (isDark) Color(0xFF94A3B8).copy(alpha = 0.20f) else Color(0xFFB0C4DA).copy(alpha = 0.60f)
+    if (isDark) Color(0xFF9CA6B2).copy(alpha = 0.22f) else Color(0xFFC2CAD3).copy(alpha = 0.65f)
   val edge =
-    if (isDark) Color.Black.copy(alpha = 0.32f) else Color(0xFF94A3B8).copy(alpha = 0.42f)
+    if (isDark) Color.Black.copy(alpha = 0.34f) else Color(0xFF8C96A3).copy(alpha = 0.42f)
   return Brush.linearGradient(colors = listOf(highlight, mid, edge))
 }
 
@@ -327,8 +328,8 @@ fun LiquidGlassSwitch(
     else Color.White.copy(alpha = 0.98f)
   val thumbBottom =
     if (checked) accentTint.copy(alpha = if (isDark) 0.22f else 0.10f).compositeOnWhite(isDark)
-    else if (isDark) Color(0xFF94A3B8).copy(alpha = 0.55f)
-    else Color(0xFFDCE7F3)
+    else if (isDark) Color(0xFF9CA6B2).copy(alpha = 0.55f)
+    else Color(0xFFDDE2E8)
 
   Box(
     modifier =
@@ -365,7 +366,7 @@ fun LiquidGlassSwitch(
               Brush.linearGradient(
                 listOf(
                   borderHighlight,
-                  if (isDark) Color.White.copy(alpha = 0.12f) else Color(0xFF94A3B8).copy(alpha = 0.35f),
+                  if (isDark) Color.White.copy(alpha = 0.14f) else Color(0xFF8C96A3).copy(alpha = 0.38f),
                 )
               ),
             shape = RoundedCornerShape(50),
@@ -409,7 +410,7 @@ fun LiquidGlassSwitch(
 }
 
 private fun Color.compositeOnWhite(isDark: Boolean): Color =
-  if (isDark) Color(0xFFDCE7F3) else Color(0xFFF1F7FD)
+  if (isDark) Color(0xFFDDE2E8) else Color(0xFFF1F4F7)
 
 /**
  * Liquid Glass Pill Toggle Chip (replaces FilterChip for filters, modes, presets, and option toggles)
@@ -659,6 +660,139 @@ fun LiquidGlassSegmentedToggle(
           softWrap = false,
           overflow = TextOverflow.Ellipsis,
         )
+      }
+    }
+  }
+}
+
+data class LiquidNavItem(
+  val label: String,
+  val icon: ImageVector,
+  val selected: Boolean,
+  val testTag: String,
+  val onClick: () -> Unit,
+)
+
+/**
+ * Clean simple bottom navigation bar whose tab switcher items are Liquid Glass toggles
+ * using matching Plus Jakarta Sans typography.
+ */
+@Composable
+fun LiquidGlassBottomNavBar(
+  items: List<LiquidNavItem>,
+  modifier: Modifier = Modifier,
+  accentTint: Color = MaterialTheme.colorScheme.primary,
+) {
+  val isDark = isLiquidGlassDarkTheme()
+  val sheenColor = if (isDark) Color.White.copy(alpha = 0.13f) else Color.White.copy(alpha = 0.65f)
+
+  Surface(
+    modifier = modifier.fillMaxWidth(),
+    color = MaterialTheme.colorScheme.surface,
+    tonalElevation = 1.dp,
+  ) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+      HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f))
+      Row(
+        modifier =
+          Modifier
+            .fillMaxWidth()
+            .navigationBarsPadding()
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        items.forEach { item ->
+          val pillShape = RoundedCornerShape(16.dp)
+          val topFill by
+            animateColorAsState(
+              targetValue =
+                if (item.selected) accentTint.copy(alpha = if (isDark) 0.38f else 0.22f)
+                else Color.Transparent,
+              label = "navGlassTop",
+            )
+          val bottomFill by
+            animateColorAsState(
+              targetValue =
+                if (item.selected) accentTint.copy(alpha = if (isDark) 0.20f else 0.10f)
+                else Color.Transparent,
+              label = "navGlassBottom",
+            )
+          val contentColor by
+            animateColorAsState(
+              targetValue =
+                if (item.selected) {
+                  if (isDark) Color.White else accentTint
+                } else {
+                  MaterialTheme.colorScheme.onSurfaceVariant
+                },
+              label = "navGlassContent",
+            )
+          val itemBorder =
+            if (item.selected) {
+              glassSpecularBorderBrush(isDark = isDark, accentTint = accentTint)
+            } else {
+              null
+            }
+
+          Column(
+            modifier =
+              Modifier
+                .weight(1f)
+                .testTag(item.testTag)
+                .clip(pillShape)
+                .let { base ->
+                  if (item.selected) {
+                    base
+                      .shadow(
+                        elevation = 3.dp,
+                        shape = pillShape,
+                        ambientColor = accentTint.copy(alpha = 0.18f),
+                        spotColor = accentTint.copy(alpha = 0.16f),
+                      )
+                      .background(Brush.verticalGradient(listOf(topFill, bottomFill)))
+                      .drawBehind {
+                        drawRect(
+                          brush =
+                            Brush.verticalGradient(
+                              colors = listOf(sheenColor, Color.Transparent),
+                              endY = size.height * 0.45f,
+                            )
+                        )
+                      }
+                      .let { bordered ->
+                        if (itemBorder != null) bordered.border(1.dp, itemBorder, pillShape) else bordered
+                      }
+                  } else {
+                    base
+                  }
+                }
+                .selectable(
+                  selected = item.selected,
+                  role = Role.Tab,
+                  onClick = item.onClick,
+                )
+                .padding(vertical = 8.dp, horizontal = 4.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(3.dp),
+          ) {
+            Icon(
+              imageVector = item.icon,
+              contentDescription = item.label,
+              tint = contentColor,
+              modifier = Modifier.size(20.dp),
+            )
+            Text(
+              text = item.label,
+              style = MaterialTheme.typography.labelSmall,
+              fontWeight = if (item.selected) FontWeight.Bold else FontWeight.Medium,
+              color = contentColor,
+              maxLines = 1,
+              softWrap = false,
+              overflow = TextOverflow.Ellipsis,
+            )
+          }
+        }
       }
     }
   }

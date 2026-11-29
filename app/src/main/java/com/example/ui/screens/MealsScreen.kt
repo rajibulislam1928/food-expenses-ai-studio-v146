@@ -89,13 +89,13 @@ fun MealsScreen(
 
   LazyColumn(
     modifier = Modifier.fillMaxSize(),
-    contentPadding = PaddingValues(16.dp),
-    verticalArrangement = Arrangement.spacedBy(12.dp),
+    contentPadding = PaddingValues(14.dp),
+    verticalArrangement = Arrangement.spacedBy(10.dp),
   ) {
     // 1. Date Header & Day Total
     item {
       LiquidGlassSurfaceCard(
-        shape = RoundedCornerShape(22.dp),
+        shape = RoundedCornerShape(16.dp),
         emphasized = true,
       ) {
         Column(
@@ -274,7 +274,7 @@ private fun MemberMealCard(
 
   LiquidGlassSurfaceCard(
     modifier = Modifier.fillMaxWidth(),
-    shape = RoundedCornerShape(20.dp),
+    shape = RoundedCornerShape(16.dp),
   ) {
     Column(
       modifier = Modifier.padding(16.dp),

@@ -148,13 +148,13 @@ fun LedgerScreen(
 
   LazyColumn(
     modifier = Modifier.fillMaxSize(),
-    contentPadding = PaddingValues(16.dp),
-    verticalArrangement = Arrangement.spacedBy(16.dp),
+    contentPadding = PaddingValues(14.dp),
+    verticalArrangement = Arrangement.spacedBy(12.dp),
   ) {
     // 1. Cycle Management & History
     item {
       LiquidGlassSurfaceCard(
-        shape = RoundedCornerShape(22.dp),
+        shape = RoundedCornerShape(16.dp),
         emphasized = true,
       ) {
         Column(
@@ -274,7 +274,7 @@ fun LedgerScreen(
       item {
         LiquidGlassSurfaceCard(
           modifier = Modifier.fillMaxWidth(),
-          shape = RoundedCornerShape(20.dp),
+          shape = RoundedCornerShape(16.dp),
         ) {
           Column(
             modifier = Modifier.fillMaxWidth().padding(20.dp),
@@ -327,7 +327,7 @@ fun LedgerScreen(
     // 3. Members Directory
     item {
       LiquidGlassSurfaceCard(
-        shape = RoundedCornerShape(22.dp),
+        shape = RoundedCornerShape(16.dp),
       ) {
         Column(
           modifier = Modifier.padding(18.dp),
@@ -446,7 +446,7 @@ fun LedgerScreen(
     // 4. Invite Code & Spreadsheet (.xlsx) Backup
     item {
       LiquidGlassSurfaceCard(
-        shape = RoundedCornerShape(22.dp),
+        shape = RoundedCornerShape(16.dp),
       ) {
         Column(
           modifier = Modifier.padding(18.dp),
@@ -746,7 +746,7 @@ private fun BalanceSheetCard(
 
   LiquidGlassSurfaceCard(
     modifier = Modifier.fillMaxWidth(),
-    shape = RoundedCornerShape(20.dp),
+    shape = RoundedCornerShape(16.dp),
   ) {
     Column(
       modifier = Modifier.padding(16.dp),
