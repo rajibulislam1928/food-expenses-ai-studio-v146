@@ -267,6 +267,12 @@ class MessViewModel(
 
             val myStanding =
               summary.standings.firstOrNull { it.member.linkedUid == currentUserId }
+                ?: if (!currentUserId.isNullOrBlank() && !profile?.displayName.isNullOrBlank()) {
+                  summary.standings.firstOrNull {
+                    it.member.linkedUid.isNullOrBlank() &&
+                      it.member.name.trim().equals(profile.displayName.trim(), ignoreCase = true)
+                  }
+                } else null
 
             MessDashboardData(
               currentUserId = currentUserId,

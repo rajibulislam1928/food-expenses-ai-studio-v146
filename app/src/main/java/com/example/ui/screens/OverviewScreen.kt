@@ -141,7 +141,7 @@ fun OverviewScreen(
               horizontalArrangement = Arrangement.SpaceBetween,
               verticalAlignment = Alignment.CenterVertically,
             ) {
-              Column {
+              Column(modifier = Modifier.weight(1f, fill = false)) {
                 Text(
                   text = "LIVE MEAL RATE",
                   style = MaterialTheme.typography.labelMedium,
@@ -154,8 +154,11 @@ fun OverviewScreen(
                       fontWeight = FontWeight.Bold
                     ),
                   color = Color.White,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
                 )
               }
+              Spacer(modifier = Modifier.width(8.dp))
               Surface(
                 color = Color.White.copy(alpha = 0.14f),
                 shape = RoundedCornerShape(12.dp),
@@ -164,6 +167,8 @@ fun OverviewScreen(
                   text = data.activeCycle?.label ?: "Active Cycle",
                   style = MaterialTheme.typography.labelLarge,
                   color = Color.White,
+                  maxLines = 1,
+                  softWrap = false,
                   modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                 )
               }

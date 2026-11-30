@@ -225,7 +225,6 @@ class MessRepository(
       db.collection("messGroups")
         .document(groupId)
         .collection("cycles")
-        .whereArrayContains("memberUids", uid)
         .snapshots()
         .map { snapshot ->
           snapshot
@@ -248,7 +247,6 @@ class MessRepository(
       db.collection("messGroups")
         .document(groupId)
         .collection("members")
-        .whereArrayContains("memberUids", uid)
         .snapshots()
         .map { snapshot ->
           snapshot
@@ -271,7 +269,6 @@ class MessRepository(
       db.collection("messGroups")
         .document(groupId)
         .collection("mealEntries")
-        .whereArrayContains("memberUids", uid)
         .snapshots()
         .map { snapshot ->
           snapshot.toObjects(MealEntry::class.java, ServerTimestampBehavior.ESTIMATE)
@@ -292,7 +289,6 @@ class MessRepository(
       db.collection("messGroups")
         .document(groupId)
         .collection("transactions")
-        .whereArrayContains("memberUids", uid)
         .snapshots()
         .map { snapshot ->
           snapshot
@@ -315,7 +311,6 @@ class MessRepository(
       db.collection("messGroups")
         .document(groupId)
         .collection("activityLogs")
-        .whereArrayContains("memberUids", uid)
         .snapshots()
         .map { snapshot ->
           snapshot
@@ -557,14 +552,30 @@ class MessRepository(
       val existingMembers =
         groupRef
           .collection("members")
-          .whereArrayContains("memberUids", uid)
           .get()
           .await()
           .toObjects(MessMember::class.java)
 
       val alreadyLinked = existingMembers.any { it.linkedUid == uid }
+      val matchByName = if (!alreadyLinked) {
+        existingMembers.firstOrNull {
+          it.linkedUid.isNullOrBlank() &&
+            it.name.trim().equals(memberDisplayName.trim(), ignoreCase = true)
+        }
+      } else null
+
       val batch = db.batch()
-      if (!alreadyLinked) {
+      if (matchByName != null) {
+        val memberRef = groupRef.collection("members").document(matchByName.id)
+        batch.update(
+          memberRef,
+          mapOf(
+            "linkedUid" to uid,
+            "memberUids" to updatedGroup.memberUids,
+            "updatedAt" to FieldValue.serverTimestamp(),
+          ),
+        )
+      } else if (!alreadyLinked) {
         val memberRef = groupRef.collection("members").document()
         batch.set(
           memberRef,
