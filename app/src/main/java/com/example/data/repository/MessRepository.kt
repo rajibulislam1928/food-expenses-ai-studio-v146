@@ -1,6 +1,7 @@
 package com.example.data.repository
 
 import android.content.Context
+import android.util.Log
 import com.example.R
 import com.example.data.OperationType
 import com.example.data.export.ImportedWorkbookData
@@ -1939,6 +1940,7 @@ class MessRepository(
   }
 
   companion object {
+    private const val TAG = "MessRepository"
     private val INVITE_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789".toCharArray()
     private val RANDOM = SecureRandom()
 
