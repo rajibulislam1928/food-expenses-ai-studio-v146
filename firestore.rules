@@ -21,14 +21,20 @@ service cloud.firestore {
       return resource.data;
     }
 
+    // Helper to safely fetch group data whether it is being created/modified in current batch or already exists
+    function groupData(groupId) {
+      let groupPath = /databases/$(database)/documents/messGroups/$(groupId);
+      return existsAfter(groupPath) ? getAfter(groupPath).data : get(groupPath).data;
+    }
+
     function isGroupMember(groupId) {
-      return request.auth.uid in get(/databases/$(database)/documents/messGroups/$(groupId)).data.memberUids;
+      return request.auth.uid in groupData(groupId).memberUids;
     }
 
     // The group owner is the trusted manager for manager-only recovery/reset actions.
     function isGroupManager(groupId) {
       return isSignedIn() &&
-             get(/databases/$(database)/documents/messGroups/$(groupId)).data.ownerUid == request.auth.uid;
+             groupData(groupId).ownerUid == request.auth.uid;
     }
 
     function matchesGroupMembers(groupId, uids) {
@@ -55,7 +61,7 @@ service cloud.firestore {
     }
 
     function canEditMealsAndExpenses(groupId) {
-      let group = get(/databases/$(database)/documents/messGroups/$(groupId)).data;
+      let group = groupData(groupId);
       return isSignedIn() && (request.auth.uid == group.ownerUid ||
              !('editPermissionsInitialized' in group) || !group.editPermissionsInitialized ||
              request.auth.uid in group.editorUids);
@@ -73,7 +79,7 @@ service cloud.firestore {
     }
 
     function managerMemberAlwaysEnabled(groupId, oldMember, newMember) {
-      let ownerUid = get(/databases/$(database)/documents/messGroups/$(groupId)).data.ownerUid;
+      let ownerUid = groupData(groupId).ownerUid;
       return !((oldMember.role == 'MANAGER') || (('linkedUid' in oldMember) && oldMember.linkedUid == ownerUid)) ||
              (newMember.role == oldMember.role && newMember.linkedUid == oldMember.linkedUid &&
               (!('canEditMealsAndExpenses' in newMember) || newMember.canEditMealsAndExpenses == true));
@@ -385,7 +391,7 @@ service cloud.firestore {
                          isValidId(groupId) &&
                          isValidId(cycleId) &&
                          (request.auth.uid in existing().memberUids) &&
-                         get(/databases/$(database)/documents/messGroups/$(groupId)).data.ownerUid == request.auth.uid;
+                         isGroupManager(groupId);
       }
 
       // Members Subcollection
@@ -422,7 +428,7 @@ service cloud.firestore {
                             managerMemberAlwaysEnabled(groupId, existing(), incoming()) &&
                             (!('linkedUid' in incoming()) || incoming().linkedUid == '' ||
                              (('linkedUid' in existing()) && incoming().linkedUid == existing().linkedUid) ||
-                             (incoming().linkedUid in get(/databases/$(database)/documents/messGroups/$(groupId)).data.memberUids)) &&
+                             (incoming().linkedUid in groupData(groupId).memberUids)) &&
                             incoming().diff(existing()).affectedKeys().hasOnly(['name', 'linkedUid', 'role', 'isActive', 'isRemoved', 'canEditMealsAndExpenses', 'memberUids', 'updatedAt']) &&
                             (!('isRemoved' in incoming()) || !incoming().isRemoved || (!incoming().isActive && incoming().linkedUid == ''))) ||
                            ((('linkedUid' in existing()) && request.auth.uid == existing().linkedUid) &&
