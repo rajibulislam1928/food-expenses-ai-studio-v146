@@ -66,21 +66,24 @@ private suspend fun extractGoogleTokenCredential(
   clientId: String,
 ): Pair<AuthCredential, String?> {
   val hostContext = context.findActivity() ?: context
-  val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = clientId).build()
-  val primaryRequest = GetCredentialRequest.Builder().addCredentialOption(signInOption).build()
+
+  // Primary: GetGoogleIdOption allows selecting ANY Google account on the device
+  // and obtaining an ID token for new or existing users.
+  val googleIdOption =
+    GetGoogleIdOption.Builder()
+      .setFilterByAuthorizedAccounts(false)
+      .setServerClientId(clientId)
+      .setAutoSelectEnabled(false)
+      .build()
+  val primaryRequest = GetCredentialRequest.Builder().addCredentialOption(googleIdOption).build()
 
   val result =
     try {
       credentialManager.getCredential(hostContext, primaryRequest)
     } catch (e: NoCredentialException) {
-      // Fallback for devices where GetGoogleIdOption discovers an account better than the bottom sheet
-      val googleIdOption =
-        GetGoogleIdOption.Builder()
-          .setFilterByAuthorizedAccounts(false)
-          .setServerClientId(clientId)
-          .setAutoSelectEnabled(false)
-          .build()
-      val fallbackRequest = GetCredentialRequest.Builder().addCredentialOption(googleIdOption).build()
+      // Fallback: GetSignInWithGoogleOption for devices with older Play Services
+      val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = clientId).build()
+      val fallbackRequest = GetCredentialRequest.Builder().addCredentialOption(signInOption).build()
       credentialManager.getCredential(hostContext, fallbackRequest)
     }
 
@@ -198,10 +201,17 @@ suspend fun signInOrSwitchWithGoogle(
       }
     GoogleSignInOutcome.Failed(msg)
   } catch (e: GetCredentialException) {
-    GoogleSignInOutcome.Failed(
+    val rawMsg =
       e.errorMessage?.toString()?.takeIf { it.isNotBlank() }
-        ?: "Could not complete Google Sign-In. Check Play Services or use Email & Password."
-    )
+        ?: e.message?.takeIf { it.isNotBlank() }
+    val msg =
+      when {
+        rawMsg?.contains("10", ignoreCase = true) == true || rawMsg?.contains("DEVELOPER_ERROR", ignoreCase = true) == true ->
+          "Google Sign-In configuration error (Code 10). Ensure SHA-1 fingerprint is registered in Firebase Console, or use Email & Password."
+        !rawMsg.isNullOrBlank() -> rawMsg
+        else -> "Could not complete Google Sign-In. Check Play Services or use Email & Password."
+      }
+    GoogleSignInOutcome.Failed(msg)
   } catch (e: Exception) {
     GoogleSignInOutcome.Failed(e.localizedMessage ?: "Google Sign-In failed. Please try again.")
   }

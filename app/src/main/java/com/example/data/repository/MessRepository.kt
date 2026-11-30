@@ -781,7 +781,7 @@ class MessRepository(
         val firestoreErr = e as? com.google.firebase.firestore.FirebaseFirestoreException
         if (firestoreErr?.code == com.google.firebase.firestore.FirebaseFirestoreException.Code.PERMISSION_DENIED) {
           throw IllegalStateException(
-            "Group member rename was denied by Firestore rules. Deploy the latest firestore.rules to Firebase, or ask your mess manager to rename you in Ledger.",
+            "Could not save member name. Ensure firestore.rules are deployed to Firebase or ask your mess manager to rename you in Ledger.",
             e,
           )
         }

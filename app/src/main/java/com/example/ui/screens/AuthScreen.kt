@@ -280,7 +280,8 @@ fun AuthScreen(
               statusMessage = null
               scope.launch {
                 try {
-                  when (val outcome = signInOrSwitchWithGoogle(context)) {
+                  val activityContext = context.findActivity() ?: context
+                  when (val outcome = signInOrSwitchWithGoogle(activityContext)) {
                     is GoogleSignInOutcome.SignedIn -> onAuthSuccess()
                     GoogleSignInOutcome.Cancelled -> Unit
                     is GoogleSignInOutcome.Failed -> errorMessage = outcome.message

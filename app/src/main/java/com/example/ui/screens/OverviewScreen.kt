@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -51,6 +52,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -470,10 +473,114 @@ private fun PersonalStandingCard(
   negativeColor: Color,
   modifier: Modifier = Modifier,
 ) {
-  LiquidGlassSurfaceCard(
-    modifier = modifier,
-    shape = RoundedCornerShape(16.dp),
-    emphasized = true,
+  val shape = RoundedCornerShape(16.dp)
+  if (standing == null) {
+    LiquidGlassSurfaceCard(
+      modifier = modifier,
+      shape = shape,
+      emphasized = true,
+    ) {
+      Column(
+        modifier = Modifier.padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.SpaceBetween,
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Text("Your Position", style = MaterialTheme.typography.titleMedium)
+          Icon(
+            imageVector = Icons.Filled.AccountBalanceWallet,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.primary,
+          )
+        }
+        Text(
+          text = "Your account is viewing this mess. Add or link a member record in Ledger to track personal meals.",
+          style = MaterialTheme.typography.bodyMedium,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+      }
+    }
+    return
+  }
+
+  val isRefund = standing.netBalance >= -0.005
+  val statusLabel =
+    if (kotlin.math.abs(standing.netBalance) < 0.01) {
+      "Settled"
+    } else if (isRefund) {
+      "Refundable"
+    } else {
+      "Due Payable"
+    }
+
+  // Due payment = Red color fill with white font
+  // Refund payment = Metallic green fill with white font
+  val cardBackground =
+    if (isRefund) {
+      Brush.verticalGradient(
+        colors =
+          listOf(
+            Color(0xFF0F8A63),
+            Color(0xFF0B6E4F),
+            Color(0xFF064E3B),
+          )
+      )
+    } else {
+      Brush.verticalGradient(
+        colors =
+          listOf(
+            Color(0xFFD32F2F),
+            Color(0xFFB71C1C),
+            Color(0xFF7F0000),
+          )
+      )
+    }
+
+  val borderBrush =
+    if (isRefund) {
+      Brush.linearGradient(
+        listOf(
+          Color(0xFF6EE7B7).copy(alpha = 0.85f),
+          Color(0xFF0F8A63).copy(alpha = 0.65f),
+          Color(0xFF022C22).copy(alpha = 0.80f),
+        )
+      )
+    } else {
+      Brush.linearGradient(
+        listOf(
+          Color(0xFFFF8A80).copy(alpha = 0.85f),
+          Color(0xFFD32F2F).copy(alpha = 0.65f),
+          Color(0xFF450A0A).copy(alpha = 0.80f),
+        )
+      )
+    }
+
+  val sheenColor = Color.White.copy(alpha = 0.22f)
+
+  Box(
+    modifier =
+      modifier
+        .shadow(
+          elevation = 6.dp,
+          shape = shape,
+          ambientColor = if (isRefund) Color(0xFF0B6E4F).copy(alpha = 0.35f) else Color(0xFFC62828).copy(alpha = 0.35f),
+          spotColor = if (isRefund) Color(0xFF0B6E4F).copy(alpha = 0.30f) else Color(0xFFC62828).copy(alpha = 0.30f),
+        )
+        .clip(shape)
+        .background(cardBackground)
+        .drawBehind {
+          drawRect(
+            brush =
+              Brush.verticalGradient(
+                colors = listOf(sheenColor, Color.Transparent),
+                endY = size.height * 0.45f,
+              )
+          )
+        }
+        .border(width = 1.2.dp, brush = borderBrush, shape = shape),
   ) {
     Column(
       modifier = Modifier.padding(16.dp),
@@ -484,62 +591,52 @@ private fun PersonalStandingCard(
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
       ) {
-        Text("Your Position", style = MaterialTheme.typography.titleMedium)
+        Text(
+          text = "Your Position",
+          style = MaterialTheme.typography.titleMedium,
+          color = Color.White,
+          fontWeight = FontWeight.SemiBold,
+        )
         Icon(
           imageVector = Icons.Filled.AccountBalanceWallet,
           contentDescription = null,
-          tint = MaterialTheme.colorScheme.primary,
+          tint = Color.White.copy(alpha = 0.92f),
         )
       }
 
-      if (standing == null) {
-        Text(
-          text = "Your account is viewing this mess. Add or link a member record in Ledger to track personal meals.",
-          style = MaterialTheme.typography.bodyMedium,
-          color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-      } else {
-        val isRefund = standing.netBalance >= -0.005
-        val statusColor = if (isRefund) positiveColor else negativeColor
-        val statusLabel =
-          if (kotlin.math.abs(standing.netBalance) < 0.01) {
-            "Settled"
-          } else if (isRefund) {
-            "Refundable"
-          } else {
-            "Due Payable"
-          }
-        Row(
-          modifier = Modifier.fillMaxWidth(),
-          horizontalArrangement = Arrangement.SpaceBetween,
-          verticalAlignment = Alignment.Bottom,
-        ) {
-          Column {
-            Text(
-              text = statusLabel,
-              style = MaterialTheme.typography.labelMedium,
-              color = statusColor,
-            )
-            Text(
-              text = MessCalculator.formatAmount(standing.netBalance, currency),
-              style =
-                MaterialTheme.typography.headlineMedium.merge(TabularNumberStyle).copy(
-                  fontWeight = FontWeight.Bold
-                ),
-              color = statusColor,
-            )
-          }
-          Column(horizontalAlignment = Alignment.End) {
-            Text(
-              text = "${MessCalculator.formatMeals(standing.totalMeals)} meals",
-              style = MaterialTheme.typography.labelLarge.merge(TabularNumberStyle),
-            )
-            Text(
-              text = "Cost ${MessCalculator.formatAmount(standing.totalPayable, currency)}",
-              style = MaterialTheme.typography.bodySmall.merge(TabularNumberStyle),
-              color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-          }
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.Bottom,
+      ) {
+        Column {
+          Text(
+            text = statusLabel,
+            style = MaterialTheme.typography.labelMedium,
+            color = Color.White.copy(alpha = 0.90f),
+            fontWeight = FontWeight.Medium,
+          )
+          Text(
+            text = MessCalculator.formatAmount(standing.netBalance, currency),
+            style =
+              MaterialTheme.typography.headlineMedium.merge(TabularNumberStyle).copy(
+                fontWeight = FontWeight.Bold
+              ),
+            color = Color.White,
+          )
+        }
+        Column(horizontalAlignment = Alignment.End) {
+          Text(
+            text = "${MessCalculator.formatMeals(standing.totalMeals)} meals",
+            style = MaterialTheme.typography.labelLarge.merge(TabularNumberStyle),
+            color = Color.White,
+            fontWeight = FontWeight.Medium,
+          )
+          Text(
+            text = "Cost ${MessCalculator.formatAmount(standing.totalPayable, currency)}",
+            style = MaterialTheme.typography.bodySmall.merge(TabularNumberStyle),
+            color = Color.White.copy(alpha = 0.85f),
+          )
         }
       }
     }

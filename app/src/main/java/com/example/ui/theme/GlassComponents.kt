@@ -4,7 +4,6 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -121,19 +120,43 @@ fun glassSpecularBorderBrush(
   return Brush.linearGradient(colors = listOf(highlight, mid, edge))
 }
 
-/** Simple solid Material 3 screen background. */
+/** Frosted glassmorphism screen backdrop — deep gradient + subtle radial glow. */
 @Composable
 fun LiquidGlassBackdrop(
   modifier: Modifier = Modifier,
   content: @Composable BoxScope.() -> Unit,
 ) {
+  val isDark = isLiquidGlassDarkTheme()
+  val baseTop = MaterialTheme.colorScheme.background
+  val glowColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = if (isDark) 0.22f else 0.28f)
   Box(
-    modifier = modifier.background(MaterialTheme.colorScheme.background),
+    modifier =
+      modifier
+        .background(
+          Brush.verticalGradient(
+            colors =
+              listOf(
+                baseTop,
+                MaterialTheme.colorScheme.primaryContainer.copy(alpha = if (isDark) 0.10f else 0.14f),
+                baseTop,
+              )
+          )
+        )
+        .drawBehind {
+          drawCircle(
+            brush =
+              Brush.radialGradient(
+                colors = listOf(glowColor, Color.Transparent),
+                radius = size.maxDimension * 0.65f,
+                center = center.copy(y = size.height * 0.30f),
+              )
+          )
+        },
     content = content,
   )
 }
 
-/** Simple solid Material 3 card container. */
+/** Frosted glass card with gradient fill and specular border. */
 @Composable
 fun LiquidGlassCard(
   modifier: Modifier = Modifier,
@@ -144,29 +167,33 @@ fun LiquidGlassCard(
   elevation: Dp = 1.dp,
   content: @Composable ColumnScope.() -> Unit,
 ) {
+  val isDark = isLiquidGlassDarkTheme()
   val shape = RoundedCornerShape(cornerRadius)
-  val containerColor =
-    if (tint != null) {
-      tint.copy(alpha = 0.08f)
-    } else if (emphasized) {
-      MaterialTheme.colorScheme.surface
-    } else {
-      MaterialTheme.colorScheme.surface
-    }
-  val borderColor =
-    if (tint != null) {
-      tint.copy(alpha = 0.28f)
-    } else {
-      MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)
-    }
+  val fillBrush = glassFillBrush(isDark = isDark, tint = tint, emphasized = emphasized)
+  val borderBrush = glassSpecularBorderBrush(isDark = isDark, accentTint = tint)
+  val sheenColor = if (isDark) Color.White.copy(alpha = 0.10f) else Color.White.copy(alpha = 0.60f)
 
-  Surface(
-    modifier = modifier,
-    shape = shape,
-    color = containerColor,
-    tonalElevation = if (emphasized) 2.dp else elevation.coerceAtMost(2.dp),
-    shadowElevation = if (emphasized) 2.dp else 0.dp,
-    border = BorderStroke(1.dp, borderColor),
+  Box(
+    modifier =
+      modifier
+        .shadow(
+          elevation = if (emphasized) 6.dp else elevation.coerceAtLeast(1.dp),
+          shape = shape,
+          ambientColor = Color.Black.copy(alpha = if (isDark) 0.40f else 0.08f),
+          spotColor = Color.Black.copy(alpha = if (isDark) 0.40f else 0.06f),
+        )
+        .clip(shape)
+        .background(fillBrush)
+        .drawBehind {
+          drawRect(
+            brush =
+              Brush.verticalGradient(
+                colors = listOf(sheenColor, Color.Transparent),
+                endY = size.height * 0.42f,
+              )
+          )
+        }
+        .border(width = if (emphasized) 1.25.dp else 1.dp, brush = borderBrush, shape = shape),
   ) {
     Column(
       modifier = Modifier.padding(contentPadding),
@@ -175,7 +202,7 @@ fun LiquidGlassCard(
   }
 }
 
-/** Simple solid Material 3 surface card. */
+/** Frosted glass surface card (Box layout) with gradient fill and specular border. */
 @Composable
 fun LiquidGlassSurfaceCard(
   modifier: Modifier = Modifier,
@@ -185,29 +212,34 @@ fun LiquidGlassSurfaceCard(
   elevation: Dp = 1.dp,
   content: @Composable BoxScope.() -> Unit,
 ) {
-  val containerColor =
-    if (tint != null) {
-      tint.copy(alpha = 0.08f)
-    } else {
-      MaterialTheme.colorScheme.surface
-    }
-  val borderColor =
-    if (tint != null) {
-      tint.copy(alpha = 0.28f)
-    } else {
-      MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)
-    }
+  val isDark = isLiquidGlassDarkTheme()
+  val fillBrush = glassFillBrush(isDark = isDark, tint = tint, emphasized = emphasized)
+  val borderBrush = glassSpecularBorderBrush(isDark = isDark, accentTint = tint)
+  val sheenColor = if (isDark) Color.White.copy(alpha = 0.10f) else Color.White.copy(alpha = 0.60f)
 
-  Surface(
-    modifier = modifier,
-    shape = shape,
-    color = containerColor,
-    tonalElevation = if (emphasized) 2.dp else elevation.coerceAtMost(2.dp),
-    shadowElevation = if (emphasized) 2.dp else 0.dp,
-    border = BorderStroke(1.dp, borderColor),
-  ) {
-    Box(content = content)
-  }
+  Box(
+    modifier =
+      modifier
+        .shadow(
+          elevation = if (emphasized) 6.dp else elevation.coerceAtLeast(1.dp),
+          shape = shape,
+          ambientColor = Color.Black.copy(alpha = if (isDark) 0.40f else 0.08f),
+          spotColor = Color.Black.copy(alpha = if (isDark) 0.40f else 0.06f),
+        )
+        .clip(shape)
+        .background(fillBrush)
+        .drawBehind {
+          drawRect(
+            brush =
+              Brush.verticalGradient(
+                colors = listOf(sheenColor, Color.Transparent),
+                endY = size.height * 0.42f,
+              )
+          )
+        }
+        .border(width = if (emphasized) 1.25.dp else 1.dp, brush = borderBrush, shape = shape),
+    content = content,
+  )
 }
 
 /** Simple tonal Material 3 badge pill. */
