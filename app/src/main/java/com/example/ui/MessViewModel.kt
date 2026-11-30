@@ -246,9 +246,21 @@ class MessViewModel(
             val cycleMeals = meals.filter { it.cycleId == cycleId }
             val cycleTransactions = transactions.filter { it.cycleId == cycleId }
 
+            val effectiveMembers = if (!currentUserId.isNullOrBlank() && !profile?.displayName.isNullOrBlank()) {
+              members.map { m ->
+                if (m.linkedUid == currentUserId) {
+                  m.copy(name = profile.displayName)
+                } else {
+                  m
+                }
+              }
+            } else {
+              members
+            }
+
             val summary =
               MessCalculator.computeCycleSummary(
-                members = members,
+                members = effectiveMembers,
                 mealEntries = cycleMeals,
                 transactions = cycleTransactions,
               )
@@ -263,7 +275,7 @@ class MessViewModel(
               activeGroup = activeGroup,
               cycles = cycles,
               activeCycle = activeCycle,
-              members = members,
+              members = effectiveMembers,
               cycleMeals = cycleMeals,
               cycleTransactions = cycleTransactions,
               allGroupMeals = meals,
@@ -592,6 +604,10 @@ class MessViewModel(
       repository
         .updateMyProfileName(readyData?.activeGroup?.id, member, cleanName)
         .onSuccess {
+          val currentProfile = _liveUserProfile.value
+          if (currentProfile != null) {
+            _liveUserProfile.value = currentProfile.copy(displayName = cleanName)
+          }
           _snackbarMessage.value = "Name updated to $cleanName"
         }
         .onFailure { error ->

@@ -414,13 +414,13 @@ service cloud.firestore {
         allow update: if isSignedIn() &&
                          isValidId(groupId) &&
                          isValidId(memberId) &&
-                         managerMemberAlwaysEnabled(groupId, existing(), incoming()) &&
                          isValidMessMember(incoming(), groupId) &&
-                         isGroupMember(groupId) &&
                          incoming().groupId == existing().groupId &&
                          incoming().createdAt == existing().createdAt &&
                          (
-                           (isGroupManager(groupId) &&
+                           (isGroupMember(groupId) &&
+                            isGroupManager(groupId) &&
+                            managerMemberAlwaysEnabled(groupId, existing(), incoming()) &&
                             (incoming().memberUids == existing().memberUids || matchesGroupMembers(groupId, incoming().memberUids)) &&
                             (!('linkedUid' in incoming()) || incoming().linkedUid == '' ||
                              (('linkedUid' in existing()) && incoming().linkedUid == existing().linkedUid) ||

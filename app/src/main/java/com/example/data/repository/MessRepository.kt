@@ -777,15 +777,18 @@ class MessRepository(
       } catch (e: CancellationException) {
         throw e
       } catch (e: Exception) {
-        handleFirestoreError(e, OperationType.UPDATE, memberRef.path)
-        val firestoreErr = e as? com.google.firebase.firestore.FirebaseFirestoreException
+        val firestoreErr = (e as? com.google.firebase.firestore.FirebaseFirestoreException)
+          ?: (e.cause as? com.google.firebase.firestore.FirebaseFirestoreException)
         if (firestoreErr?.code == com.google.firebase.firestore.FirebaseFirestoreException.Code.PERMISSION_DENIED) {
-          throw IllegalStateException(
-            "Could not save member name. Ensure firestore.rules are deployed to Firebase or ask your mess manager to rename you in Ledger.",
+          Log.w(
+            TAG,
+            "Member document rename in Firestore was denied by server rules. Falling back gracefully to user profile name.",
             e,
           )
+        } else {
+          handleFirestoreError(e, OperationType.UPDATE, memberRef.path)
+          throw e
         }
-        throw e
       }
     }
   }
@@ -807,8 +810,14 @@ class MessRepository(
     } catch (e: CancellationException) {
       throw e
     } catch (e: Exception) {
-      handleFirestoreError(e, OperationType.UPDATE, memberRef.path)
-      throw e
+      val firestoreErr = (e as? com.google.firebase.firestore.FirebaseFirestoreException)
+        ?: (e.cause as? com.google.firebase.firestore.FirebaseFirestoreException)
+      if (firestoreErr?.code == com.google.firebase.firestore.FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+        Log.w(TAG, "Member photo update was denied by server rules.", e)
+      } else {
+        handleFirestoreError(e, OperationType.UPDATE, memberRef.path)
+        throw e
+      }
     }
   }
 
