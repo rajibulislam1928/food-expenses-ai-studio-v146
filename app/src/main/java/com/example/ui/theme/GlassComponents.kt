@@ -129,31 +129,35 @@ fun LiquidGlassBackdrop(
   val isDark = isLiquidGlassDarkTheme()
   val baseTop = MaterialTheme.colorScheme.background
   val glowColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = if (isDark) 0.22f else 0.28f)
-  Box(
-    modifier =
-      modifier
-        .background(
-          Brush.verticalGradient(
-            colors =
-              listOf(
-                baseTop,
-                MaterialTheme.colorScheme.primaryContainer.copy(alpha = if (isDark) 0.10f else 0.14f),
-                baseTop,
-              )
+  val contentColor = if (isDark) Color.White else MaterialTheme.colorScheme.onSurface
+
+  CompositionLocalProvider(LocalContentColor provides contentColor) {
+    Box(
+      modifier =
+        modifier
+          .background(
+            Brush.verticalGradient(
+              colors =
+                listOf(
+                  baseTop,
+                  MaterialTheme.colorScheme.primaryContainer.copy(alpha = if (isDark) 0.10f else 0.14f),
+                  baseTop,
+                )
+            )
           )
-        )
-        .drawBehind {
-          drawCircle(
-            brush =
-              Brush.radialGradient(
-                colors = listOf(glowColor, Color.Transparent),
-                radius = size.maxDimension * 0.65f,
-                center = center.copy(y = size.height * 0.30f),
-              )
-          )
-        },
-    content = content,
-  )
+          .drawBehind {
+            drawCircle(
+              brush =
+                Brush.radialGradient(
+                  colors = listOf(glowColor, Color.Transparent),
+                  radius = size.maxDimension * 0.65f,
+                  center = center.copy(y = size.height * 0.30f),
+                )
+            )
+          },
+      content = content,
+    )
+  }
 }
 
 /** Frosted glass card with gradient fill and specular border. */
@@ -172,6 +176,7 @@ fun LiquidGlassCard(
   val fillBrush = glassFillBrush(isDark = isDark, tint = tint, emphasized = emphasized)
   val borderBrush = glassSpecularBorderBrush(isDark = isDark, accentTint = tint)
   val sheenColor = if (isDark) Color.White.copy(alpha = 0.10f) else Color.White.copy(alpha = 0.60f)
+  val contentColor = if (isDark) Color.White else MaterialTheme.colorScheme.onSurface
 
   Box(
     modifier =
@@ -195,10 +200,12 @@ fun LiquidGlassCard(
         }
         .border(width = if (emphasized) 1.25.dp else 1.dp, brush = borderBrush, shape = shape),
   ) {
-    Column(
-      modifier = Modifier.padding(contentPadding),
-      content = content,
-    )
+    CompositionLocalProvider(LocalContentColor provides contentColor) {
+      Column(
+        modifier = Modifier.padding(contentPadding),
+        content = content,
+      )
+    }
   }
 }
 
@@ -216,6 +223,7 @@ fun LiquidGlassSurfaceCard(
   val fillBrush = glassFillBrush(isDark = isDark, tint = tint, emphasized = emphasized)
   val borderBrush = glassSpecularBorderBrush(isDark = isDark, accentTint = tint)
   val sheenColor = if (isDark) Color.White.copy(alpha = 0.10f) else Color.White.copy(alpha = 0.60f)
+  val contentColor = if (isDark) Color.White else MaterialTheme.colorScheme.onSurface
 
   Box(
     modifier =
@@ -238,8 +246,11 @@ fun LiquidGlassSurfaceCard(
           )
         }
         .border(width = if (emphasized) 1.25.dp else 1.dp, brush = borderBrush, shape = shape),
-    content = content,
-  )
+  ) {
+    CompositionLocalProvider(LocalContentColor provides contentColor) {
+      Box(content = content)
+    }
+  }
 }
 
 /** Simple tonal Material 3 badge pill. */
@@ -252,9 +263,11 @@ fun LiquidGlassPill(
   contentPadding: PaddingValues = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
   content: @Composable RowScope.() -> Unit,
 ) {
+  val isDark = isLiquidGlassDarkTheme()
   val accent = tint ?: MaterialTheme.colorScheme.primary
   val containerColor = accent.copy(alpha = 0.12f)
   val borderColor = accent.copy(alpha = 0.25f)
+  val contentColor = if (isDark) Color.White else MaterialTheme.colorScheme.onSurface
 
   val clickableModifier =
     if (onClick != null) {
@@ -263,7 +276,7 @@ fun LiquidGlassPill(
       Modifier
     }
 
-  CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurface) {
+  CompositionLocalProvider(LocalContentColor provides contentColor) {
     Row(
       modifier =
         modifier
@@ -834,7 +847,7 @@ fun LiquidGlassBottomNavBar(
 fun glassIconButtonColors() =
   IconButtonDefaults.filledTonalIconButtonColors(
     containerColor = MaterialTheme.colorScheme.surfaceVariant,
-    contentColor = MaterialTheme.colorScheme.onSurface,
+    contentColor = if (isLiquidGlassDarkTheme()) Color.White else MaterialTheme.colorScheme.onSurface,
   )
 
 @Composable
