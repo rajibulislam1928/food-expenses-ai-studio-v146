@@ -1078,7 +1078,8 @@ test("Hardened access control enforces ownership, closed-cycle locks, memberUids
     bobGroup.collection("transactions").doc("tx_alice_open").update({ amount: 1, updatedAt: pastTimestamp() })
   );
 
-  // 4. Closed cycles reject creating, modifying, or deleting mealEntries & transactions
+  // 4. Closed cycles reject creating/modifying for all, and reject deleting for non-managers;
+  // only the group manager can delete closed-cycle records (e.g. during permanent member deletion).
   await assertFails(
     aliceDb.collection("messGroups").doc(groupId).collection("transactions").doc("tx_in_closed").set({
       groupId,
@@ -1101,6 +1102,9 @@ test("Hardened access control enforces ownership, closed-cycle locks, memberUids
     })
   );
   await assertFails(
+    bobGroup.collection("transactions").doc("tx_alice_closed").delete()
+  );
+  await assertSucceeds(
     aliceDb.collection("messGroups").doc(groupId).collection("transactions").doc("tx_alice_closed").delete()
   );
 

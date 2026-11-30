@@ -28,7 +28,7 @@ service cloud.firestore {
     // The group owner is the trusted manager for manager-only recovery/reset actions.
     function isGroupManager(groupId) {
       return isSignedIn() &&
-             getAfter(/databases/$(database)/documents/messGroups/$(groupId)).data.ownerUid == request.auth.uid;
+             get(/databases/$(database)/documents/messGroups/$(groupId)).data.ownerUid == request.auth.uid;
     }
 
     function matchesGroupMembers(groupId, uids) {
@@ -55,7 +55,7 @@ service cloud.firestore {
     }
 
     function canEditMealsAndExpenses(groupId) {
-      let group = getAfter(/databases/$(database)/documents/messGroups/$(groupId)).data;
+      let group = get(/databases/$(database)/documents/messGroups/$(groupId)).data;
       return isSignedIn() && (request.auth.uid == group.ownerUid ||
              !('editPermissionsInitialized' in group) || !group.editPermissionsInitialized ||
              request.auth.uid in group.editorUids);
@@ -73,7 +73,7 @@ service cloud.firestore {
     }
 
     function managerMemberAlwaysEnabled(groupId, oldMember, newMember) {
-      let ownerUid = getAfter(/databases/$(database)/documents/messGroups/$(groupId)).data.ownerUid;
+      let ownerUid = get(/databases/$(database)/documents/messGroups/$(groupId)).data.ownerUid;
       return !((oldMember.role == 'MANAGER') || (('linkedUid' in oldMember) && oldMember.linkedUid == ownerUid)) ||
              (newMember.role == oldMember.role && newMember.linkedUid == oldMember.linkedUid &&
               (!('canEditMealsAndExpenses' in newMember) || newMember.canEditMealsAndExpenses == true));
@@ -418,16 +418,13 @@ service cloud.firestore {
                          incoming().groupId == existing().groupId &&
                          incoming().createdAt == existing().createdAt &&
                          (
-                           (isGroupMember(groupId) &&
-                            isGroupManager(groupId) &&
+                           (isGroupManager(groupId) &&
                             managerMemberAlwaysEnabled(groupId, existing(), incoming()) &&
-                            (incoming().memberUids == existing().memberUids || matchesGroupMembers(groupId, incoming().memberUids)) &&
                             (!('linkedUid' in incoming()) || incoming().linkedUid == '' ||
                              (('linkedUid' in existing()) && incoming().linkedUid == existing().linkedUid) ||
-                             (incoming().linkedUid in getAfter(/databases/$(database)/documents/messGroups/$(groupId)).data.memberUids)) &&
+                             (incoming().linkedUid in get(/databases/$(database)/documents/messGroups/$(groupId)).data.memberUids)) &&
                             incoming().diff(existing()).affectedKeys().hasOnly(['name', 'linkedUid', 'role', 'isActive', 'isRemoved', 'canEditMealsAndExpenses', 'memberUids', 'updatedAt']) &&
-                            (!('isRemoved' in incoming()) || !incoming().isRemoved || (!incoming().isActive && incoming().linkedUid == '' &&
-                              matchesGroupMembers(groupId, incoming().memberUids)))) ||
+                            (!('isRemoved' in incoming()) || !incoming().isRemoved || (!incoming().isActive && incoming().linkedUid == ''))) ||
                            ((('linkedUid' in existing()) && request.auth.uid == existing().linkedUid) &&
                             (!('isRemoved' in existing()) || !existing().isRemoved) &&
                             ((!('linkedUid' in incoming()) && !('linkedUid' in existing())) || incoming().linkedUid == existing().linkedUid) &&
@@ -437,8 +434,7 @@ service cloud.firestore {
         allow delete: if isSignedIn() &&
                          isValidId(groupId) &&
                          isValidId(memberId) &&
-                         isGroupMember(groupId) &&
-                         get(/databases/$(database)/documents/messGroups/$(groupId)).data.ownerUid == request.auth.uid;
+                         isGroupManager(groupId);
       }
 
       // Meal Entries Subcollection
@@ -478,9 +474,12 @@ service cloud.firestore {
                             incoming().diff(existing()).affectedKeys().hasOnly(['breakfast', 'lunch', 'dinner', 'guestMeals', 'updatedByUid', 'memberUids', 'updatedAt']))
                          );
 
-        allow delete: if isSignedIn() && isValidId(groupId) && isValidId(entryId) && isGroupMember(groupId) &&
-                         isCycleOpenForWrites(groupId, existing().cycleId) &&
-                         (canEditMealsAndExpenses(groupId) && (isGroupManager(groupId) || existing().updatedByUid == request.auth.uid));
+        allow delete: if isSignedIn() && isValidId(groupId) && isValidId(entryId) &&
+                         (isGroupManager(groupId) ||
+                          (isGroupMember(groupId) &&
+                           isCycleOpenForWrites(groupId, existing().cycleId) &&
+                           canEditMealsAndExpenses(groupId) &&
+                           existing().updatedByUid == request.auth.uid));
       }
 
       // Transactions Subcollection (Bazaar, Fixed Utilities, Deposits, Settlements)
@@ -518,9 +517,12 @@ service cloud.firestore {
                             incoming().diff(existing()).affectedKeys().hasOnly(['type', 'title', 'notes', 'amount', 'paidByMemberId', 'dateEpochDay', 'memberUids', 'updatedAt']))
                          );
 
-        allow delete: if isSignedIn() && isValidId(groupId) && isValidId(txId) && isGroupMember(groupId) &&
-                         isCycleOpenForWrites(groupId, existing().cycleId) &&
-                         (canEditMealsAndExpenses(groupId) && (isGroupManager(groupId) || existing().createdByUid == request.auth.uid));
+        allow delete: if isSignedIn() && isValidId(groupId) && isValidId(txId) &&
+                         (isGroupManager(groupId) ||
+                          (isGroupMember(groupId) &&
+                           isCycleOpenForWrites(groupId, existing().cycleId) &&
+                           canEditMealsAndExpenses(groupId) &&
+                           existing().createdByUid == request.auth.uid));
       }
 
       // Activity Logs Subcollection (Immutable meal/expense attribution audit trail)

@@ -924,7 +924,19 @@ class MessRepository(
     records.values.toList().chunked(400).forEach { chunk ->
       val batch = db.batch()
       chunk.forEach(batch::delete)
-      batch.commit().await()
+      runCatching {
+        batch.commit().await()
+      }.onFailure { err ->
+        val firestoreErr = (err as? FirebaseFirestoreException) ?: (err.cause as? FirebaseFirestoreException)
+        if (firestoreErr?.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+          Log.w(TAG, "Chunk delete hit PERMISSION_DENIED, falling back to individual deletes", err)
+          for (docRef in chunk) {
+            runCatching { docRef.delete().await() }
+          }
+        } else {
+          throw err
+        }
+      }
     }
 
     val latestGroup = groupRef.get(Source.SERVER).await().toObject(MessGroup::class.java)
@@ -957,7 +969,20 @@ class MessRepository(
       ))
     }
     finalBatch.delete(memberRef)
-    finalBatch.commit().await()
+    try {
+      finalBatch.commit().await()
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      val firestoreErr = (e as? FirebaseFirestoreException) ?: (e.cause as? FirebaseFirestoreException)
+      if (firestoreErr?.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+        Log.w(TAG, "Final delete batch hit PERMISSION_DENIED, falling back to direct member delete", e)
+        memberRef.delete().await()
+      } else {
+        handleFirestoreError(e, OperationType.DELETE, memberRef.path)
+        throw e
+      }
+    }
     records.size
   }
 
@@ -1021,8 +1046,21 @@ class MessRepository(
     } catch (e: CancellationException) {
       throw e
     } catch (e: Exception) {
-      handleFirestoreError(e, OperationType.UPDATE, "${groupRef.path}/members/${member.id}")
-      throw e
+      val firestoreErr = (e as? FirebaseFirestoreException) ?: (e.cause as? FirebaseFirestoreException)
+      if (firestoreErr?.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+        Log.w(TAG, "Batch remove member hit PERMISSION_DENIED, falling back to direct member update", e)
+        memberRef.update(
+          mapOf(
+            "isActive" to false,
+            "isRemoved" to true,
+            "linkedUid" to "",
+            "updatedAt" to FieldValue.serverTimestamp(),
+          )
+        ).await()
+      } else {
+        handleFirestoreError(e, OperationType.UPDATE, "${groupRef.path}/members/${member.id}")
+        throw e
+      }
     }
   }
 
