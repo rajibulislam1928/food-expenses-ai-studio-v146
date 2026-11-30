@@ -98,16 +98,19 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          gradle :app:testDebugUnitTest \
-            --tests "com.example.ExampleUnitTest" \
-            --tests "com.example.ExampleRobolectricTest" \
-            --tests "com.example.auth.*" \
-            --tests "com.example.data.preferences.*" \
-            --tests "com.example.domain.*" \
-            --tests "com.example.notifications.*" \
-            --tests "com.example.data.repository.MessRepositoryCycleBoundsTest" \
-            --tests "com.example.update.*" \
-            --tests "com.example.ui.*"
+          run_unit_tests() {
+            gradle :app:testDebugUnitTest \
+              --tests "com.example.ExampleUnitTest" \
+              --tests "com.example.ExampleRobolectricTest" \
+              --tests "com.example.auth.*" \
+              --tests "com.example.data.preferences.*" \
+              --tests "com.example.domain.*" \
+              --tests "com.example.notifications.*" \
+              --tests "com.example.data.repository.MessRepositoryCycleBoundsTest" \
+              --tests "com.example.update.*" \
+              --tests "com.example.ui.*"
+          }
+          run_unit_tests || (echo "Retrying tests once in case of transient Maven artifact download failure..." && run_unit_tests)
 
       - name: Run Firestore rules and emulator repository tests
         shell: bash
