@@ -662,6 +662,84 @@ class MessRepositoryRuleTest : FirestoreEmulatorTestBase() {
     assertTrue("Member must not rename another member", hijackAttempt.isFailure)
     val hijackFirestoreEx = hijackAttempt.exceptionOrNull()?.unwrapFirestoreException()
     assertEquals(FirebaseFirestoreException.Code.PERMISSION_DENIED, hijackFirestoreEx?.code)
+
+    // Switch back to Alice and verify other members observe Bob's changed name
+    signInTestUser("rename_mgr_$suffix@test.com")
+    val membersSeenByAlice =
+      withTimeout(FLOW_TIMEOUT_MS) {
+        aliceRepo.observeGroupMembers(groupId, aliceUid).first { list ->
+          list.any { it.id == bobMember.id && it.name == "Bob Self Renamed" }
+        }
+      }
+    assertEquals("Bob Self Renamed", membersSeenByAlice.first { it.id == bobMember.id }.name)
+  }
+
+  @Test
+  fun updateMyProfileName_multiGroupAndClaimedOfflineRow_visibleToOtherMembers() = runBlocking {
+    val suffix = UUID.randomUUID().toString().take(8)
+    val aliceEmail = "multi_mgr_$suffix@test.com"
+    val bobEmail = "multi_bob_$suffix@test.com"
+
+    val aliceUid = signInTestUser(aliceEmail)
+    val aliceRepo = MessRepository(firestore, auth)
+    aliceRepo.ensureUserProfile("Alice", aliceEmail).getOrThrow()
+
+    val group1Id = withTimeout(DEFAULT_TIMEOUT_MS) {
+      aliceRepo.createMessGroup(
+        name = "Mess One $suffix",
+        currencySymbol = "৳",
+        cycleMode = CycleMode.MONTHLY,
+        creatorMemberName = "Alice",
+        initialMemberNames = listOf("Bob"),
+      ).getOrThrow()
+    }
+    val group2Id = withTimeout(DEFAULT_TIMEOUT_MS) {
+      aliceRepo.createMessGroup(
+        name = "Mess Two $suffix",
+        currencySymbol = "৳",
+        cycleMode = CycleMode.WEEKLY,
+        creatorMemberName = "Alice",
+      ).getOrThrow()
+    }
+    val group1 = firestore.collection("messGroups").document(group1Id).get(Source.SERVER).await()
+      .toObject(MessGroup::class.java)!!
+    val group2 = firestore.collection("messGroups").document(group2Id).get(Source.SERVER).await()
+      .toObject(MessGroup::class.java)!!
+
+    val bobUid = signInTestUser(bobEmail)
+    val bobRepo = MessRepository(firestore, auth)
+    bobRepo.ensureUserProfile("Bob", bobEmail).getOrThrow()
+    withTimeout(DEFAULT_TIMEOUT_MS) {
+      bobRepo.joinMessGroupByInviteCode(group1.inviteCode, "Bob").getOrThrow()
+      bobRepo.joinMessGroupByInviteCode(group2.inviteCode, "Bob").getOrThrow()
+    }
+
+    val bobGroup1Member = firestore.collection("messGroups").document(group1Id).collection("members")
+      .whereEqualTo("linkedUid", bobUid).get(Source.SERVER).await()
+      .toObjects(MessMember::class.java).single()
+
+    withTimeout(DEFAULT_TIMEOUT_MS) {
+      bobRepo.updateMyProfileName(group1Id, bobGroup1Member, "Bob Across All Groups").getOrThrow()
+    }
+
+    // Re-running ensureUserProfile with stale OAuth name must not clobber the saved custom name
+    bobRepo.ensureUserProfile("Bob", bobEmail).getOrThrow()
+    val bobProfile = firestore.collection("users").document(bobUid).get(Source.SERVER).await()
+    assertEquals("Bob Across All Groups", bobProfile.getString("displayName"))
+
+    signInTestUser(aliceEmail)
+    val g1SeenByAlice = withTimeout(FLOW_TIMEOUT_MS) {
+      aliceRepo.observeGroupMembers(group1Id, aliceUid).first { list ->
+        list.any { it.linkedUid == bobUid && it.name == "Bob Across All Groups" }
+      }
+    }
+    val g2SeenByAlice = withTimeout(FLOW_TIMEOUT_MS) {
+      aliceRepo.observeGroupMembers(group2Id, aliceUid).first { list ->
+        list.any { it.linkedUid == bobUid && it.name == "Bob Across All Groups" }
+      }
+    }
+    assertEquals("Bob Across All Groups", g1SeenByAlice.first { it.linkedUid == bobUid }.name)
+    assertEquals("Bob Across All Groups", g2SeenByAlice.first { it.linkedUid == bobUid }.name)
   }
 
   private companion object {

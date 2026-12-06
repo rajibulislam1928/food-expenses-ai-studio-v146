@@ -171,7 +171,7 @@ service cloud.firestore {
              isValidMemberUidsList(data.memberUids) &&
              data.name is string && data.name.size() >= 1 && data.name.size() <= 60 &&
              (!('linkedUid' in data) || data.linkedUid == null || (data.linkedUid is string && data.linkedUid.size() <= 128)) &&
-             (!('avatarBase64' in data) || (data.avatarBase64 is string && data.avatarBase64.size() <= 90000 && (data.avatarBase64 == '' || data.avatarBase64.matches('^[A-Za-z0-9+/=]+$')))) &&
+             (!('avatarBase64' in data) || data.avatarBase64 == null || (data.avatarBase64 is string && data.avatarBase64.size() <= 90000 && (data.avatarBase64 == '' || data.avatarBase64.matches('^[A-Za-z0-9+/=]+$')))) &&
              data.role in ['MANAGER', 'MEMBER'] &&
              data.isActive is bool &&
              (!('isRemoved' in data) || data.isRemoved is bool) &&
@@ -434,7 +434,14 @@ service cloud.firestore {
                            ((('linkedUid' in existing()) && request.auth.uid == existing().linkedUid) &&
                             (!('isRemoved' in existing()) || !existing().isRemoved) &&
                             ((!('linkedUid' in incoming()) && !('linkedUid' in existing())) || incoming().linkedUid == existing().linkedUid) &&
-                            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'avatarBase64', 'updatedAt']))
+                            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'avatarBase64', 'updatedAt'])) ||
+                           (isGroupMember(groupId) &&
+                            (!('linkedUid' in existing()) || existing().linkedUid == null || existing().linkedUid == '') &&
+                            existing().role == 'MEMBER' &&
+                            (!('isRemoved' in existing()) || !existing().isRemoved) &&
+                            incoming().linkedUid == request.auth.uid &&
+                            (incoming().memberUids == existing().memberUids || matchesGroupMembers(groupId, incoming().memberUids)) &&
+                            incoming().diff(existing()).affectedKeys().hasOnly(['linkedUid', 'memberUids', 'updatedAt']))
                          );
 
         allow delete: if isSignedIn() &&

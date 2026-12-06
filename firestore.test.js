@@ -289,6 +289,93 @@ test("Members can set only their own bounded profile photo, visible to their gro
   await assertFails(aliceMember.update({ avatarBase64: "x".repeat(90001), updatedAt: pastTimestamp() }));
 });
 
+test("Invited member can claim unlinked offline row, rename self, and other members see the new name", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const groupId = "claim_rename_group";
+
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    const db = context.firestore();
+    await db.collection("messGroups").doc(groupId).set({
+      name: "Claim & Rename Mess",
+      ownerUid: ALICE_UID,
+      memberUids: [ALICE_UID],
+      inviteCode: "CLM123",
+      currencySymbol: "৳",
+      cycleMode: "MONTHLY",
+      activeCycleId: "c1",
+      createdAt: pastTimestamp(),
+      updatedAt: pastTimestamp(),
+    });
+    await db.collection("messInvites").doc("CLM123").set({
+      inviteCode: "CLM123",
+      groupId,
+      groupName: "Claim & Rename Mess",
+      ownerUid: ALICE_UID,
+      createdAt: pastTimestamp(),
+    });
+    await db.collection("messGroups").doc(groupId).collection("members").doc("offline_bob").set({
+      groupId,
+      memberUids: [ALICE_UID],
+      name: "Bob Offline",
+      linkedUid: "",
+      role: "MEMBER",
+      isActive: true,
+      createdAt: pastTimestamp(),
+      updatedAt: pastTimestamp(),
+    });
+    await db.collection("messGroups").doc(groupId).collection("members").doc("alice_mgr").set({
+      groupId,
+      memberUids: [ALICE_UID],
+      name: "Alice Manager",
+      linkedUid: ALICE_UID,
+      role: "MANAGER",
+      isActive: true,
+      createdAt: pastTimestamp(),
+      updatedAt: pastTimestamp(),
+    });
+  });
+
+  // Charlie (not in group) cannot claim offline_bob
+  const charlieDb = testEnv.authenticatedContext(CHARLIE_UID).firestore();
+  await assertFails(
+    charlieDb.collection("messGroups").doc(groupId).collection("members").doc("offline_bob").update({
+      linkedUid: CHARLIE_UID,
+      updatedAt: pastTimestamp(),
+    })
+  );
+
+  // Bob joins via invite code, claims offline_bob, and renames himself
+  await assertSucceeds(
+    bobDb.collection("messGroups").doc(groupId).update({
+      memberUids: firebase.firestore.FieldValue.arrayUnion(BOB_UID),
+      updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
+    })
+  );
+  const bobOfflineRef = bobDb.collection("messGroups").doc(groupId).collection("members").doc("offline_bob");
+  await assertSucceeds(
+    bobOfflineRef.update({
+      linkedUid: BOB_UID,
+      memberUids: [ALICE_UID, BOB_UID],
+      updatedAt: pastTimestamp(),
+    })
+  );
+  // Bob cannot claim or overwrite the manager row
+  await assertFails(
+    bobDb.collection("messGroups").doc(groupId).collection("members").doc("alice_mgr").update({
+      linkedUid: BOB_UID,
+      updatedAt: pastTimestamp(),
+    })
+  );
+  await assertSucceeds(bobOfflineRef.update({ name: "Bob Live Renamed", updatedAt: pastTimestamp() }));
+  const seenByAlice = await assertSucceeds(
+    aliceDb.collection("messGroups").doc(groupId).collection("members").doc("offline_bob").get()
+  );
+  if (seenByAlice.data().name !== "Bob Live Renamed") {
+    throw new Error("Expected manager/other member to see claimed & renamed member name");
+  }
+});
+
 test("Transactions enforce positive amounts, valid types, and member isolation", async () => {
   const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
   const charlieDb = testEnv.authenticatedContext(CHARLIE_UID).firestore();

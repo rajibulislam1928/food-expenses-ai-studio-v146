@@ -246,21 +246,9 @@ class MessViewModel(
             val cycleMeals = meals.filter { it.cycleId == cycleId }
             val cycleTransactions = transactions.filter { it.cycleId == cycleId }
 
-            val effectiveMembers = if (!currentUserId.isNullOrBlank() && !profile?.displayName.isNullOrBlank()) {
-              members.map { m ->
-                if (m.linkedUid == currentUserId) {
-                  m.copy(name = profile.displayName)
-                } else {
-                  m
-                }
-              }
-            } else {
-              members
-            }
-
             val summary =
               MessCalculator.computeCycleSummary(
-                members = effectiveMembers,
+                members = members,
                 mealEntries = cycleMeals,
                 transactions = cycleTransactions,
               )
@@ -281,7 +269,7 @@ class MessViewModel(
               activeGroup = activeGroup,
               cycles = cycles,
               activeCycle = activeCycle,
-              members = effectiveMembers,
+              members = members,
               cycleMeals = cycleMeals,
               cycleTransactions = cycleTransactions,
               allGroupMeals = meals,

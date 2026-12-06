@@ -6,6 +6,7 @@ import com.example.R
 import com.example.data.OperationType
 import com.example.data.export.ImportedWorkbookData
 import com.example.data.handleFirestoreError
+import com.example.data.unwrapFirestoreException
 import com.example.data.model.ActivityAction
 import com.example.data.model.ActivityCategory
 import com.example.data.model.CycleMode
@@ -163,7 +164,7 @@ class MessRepository(
         docRef.set(payload).await()
       } else {
         val existingName = existing.getString("displayName")?.trim().orEmpty()
-        val resolvedName = displayName.trim().ifBlank { existingName }.ifBlank { cleanName }.take(80)
+        val resolvedName = existingName.ifBlank { displayName.trim() }.ifBlank { cleanName }.take(80)
         val payload =
           mapOf(
             "displayName" to resolvedName,
@@ -731,9 +732,138 @@ class MessRepository(
     val cleanName = newName.trim().replace(Regex("\\s+"), " ").take(60)
     require(cleanName.isNotEmpty()) { "Member name cannot be empty." }
 
+    val memberTargets = linkedMapOf<String, DocumentReference>()
+    if (!groupId.isNullOrBlank() && member != null && !member.isRemoved && member.linkedUid == uid) {
+      val memberRef = db.collection("messGroups").document(groupId).collection("members").document(member.id)
+      memberTargets[memberRef.path] = memberRef
+    }
+
     val userDocRef = db.collection("users").document(uid)
+    val existingUserSnap =
+      runCatching { userDocRef.get().await() }.getOrElse {
+        if (it is CancellationException) throw it
+        null
+      }
+    val existingUserName = existingUserSnap?.getString("displayName")?.trim().orEmpty()
+    val authName = auth.currentUser?.displayName?.trim().orEmpty()
+
+    // Update this member's linked row across every group they belong to so all roommates see it.
+    val userGroupIds = linkedSetOf<String>()
+    if (!groupId.isNullOrBlank()) userGroupIds.add(groupId)
+    val groupsSnap =
+      try {
+        db.collection("messGroups").whereArrayContains("memberUids", uid).get().await()
+      } catch (e: CancellationException) {
+        throw e
+      } catch (e: Exception) {
+        if (memberTargets.isEmpty() && !groupId.isNullOrBlank()) {
+          handleFirestoreError(e, OperationType.LIST, "messGroups")
+          throw e
+        }
+        null
+      }
+    groupsSnap?.documents?.forEach { userGroupIds.add(it.id) }
+
+    for (gid in userGroupIds) {
+      val membersCol = db.collection("messGroups").document(gid).collection("members")
+      val linkedSnap =
+        try {
+          membersCol.whereEqualTo("linkedUid", uid).get().await()
+        } catch (e: CancellationException) {
+          throw e
+        } catch (e: Exception) {
+          val alreadyTargetedInGroup = memberTargets.keys.any { it.startsWith("messGroups/$gid/members/") }
+          if (!alreadyTargetedInGroup) {
+            handleFirestoreError(e, OperationType.LIST, membersCol.path)
+            throw e
+          }
+          null
+        }
+      val linkedDocs = linkedSnap?.documents.orEmpty().filter { it.getBoolean("isRemoved") != true }
+      if (linkedDocs.isNotEmpty()) {
+        linkedDocs.forEach { doc -> memberTargets[doc.reference.path] = doc.reference }
+      } else {
+        val alreadyTargetedInGroup = memberTargets.keys.any { it.startsWith("messGroups/$gid/members/") }
+        if (!alreadyTargetedInGroup) {
+          val candidateNames =
+            listOfNotNull(member?.name?.trim(), existingUserName, authName)
+              .filter { it.isNotBlank() }
+              .map { it.lowercase() }
+              .toSet()
+          if (candidateNames.isNotEmpty()) {
+            val allMembersSnap =
+              runCatching { membersCol.get().await() }.getOrElse {
+                if (it is CancellationException) throw it
+                null
+              }
+            val unlinkedMatch =
+              allMembersSnap?.documents?.firstOrNull { doc ->
+                val linked = doc.getString("linkedUid")?.trim().orEmpty()
+                val removed = doc.getBoolean("isRemoved") == true
+                val role = doc.getString("role").orEmpty()
+                val docName = doc.getString("name")?.trim()?.lowercase().orEmpty()
+                linked.isBlank() && !removed && role == MemberRole.MEMBER.name && docName in candidateNames
+              }
+            if (unlinkedMatch != null) {
+              val groupSnap = runCatching { db.collection("messGroups").document(gid).get().await() }.getOrNull()
+              val groupMemberUids = (groupSnap?.get("memberUids") as? List<*>)?.filterIsInstance<String>().orEmpty()
+              val claimUpdates =
+                mutableMapOf<String, Any>(
+                  "linkedUid" to uid,
+                  "updatedAt" to FieldValue.serverTimestamp(),
+                )
+              if (groupMemberUids.isNotEmpty()) {
+                claimUpdates["memberUids"] = groupMemberUids
+              }
+              try {
+                unlinkedMatch.reference.update(claimUpdates).await()
+              } catch (e: CancellationException) {
+                throw e
+              } catch (e: Exception) {
+                handleFirestoreError(e, OperationType.UPDATE, unlinkedMatch.reference.path)
+                val firestoreErr = e.unwrapFirestoreException()
+                if (firestoreErr?.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+                  throw IllegalStateException(
+                    "Could not link and rename your group member profile. Deploy the latest firestore.rules to Firebase (database ai-studio-android-messexpe-636e7c9b-5db9-4c71-843b-4e5c91a03a89).",
+                    e,
+                  )
+                }
+                throw e
+              }
+              memberTargets[unlinkedMatch.reference.path] = unlinkedMatch.reference
+            }
+          }
+        }
+      }
+    }
+
+    for (memberRef in memberTargets.values) {
+      try {
+        memberRef
+          .update(
+            mapOf(
+              "name" to cleanName,
+              "updatedAt" to FieldValue.serverTimestamp(),
+            )
+          )
+          .await()
+      } catch (e: CancellationException) {
+        throw e
+      } catch (e: Exception) {
+        handleFirestoreError(e, OperationType.UPDATE, memberRef.path)
+        val firestoreErr = e.unwrapFirestoreException()
+        if (firestoreErr?.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+          throw IllegalStateException(
+            "Could not save your name for other group members. Deploy the latest firestore.rules to Firebase (database ai-studio-android-messexpe-636e7c9b-5db9-4c71-843b-4e5c91a03a89).",
+            e,
+          )
+        }
+        throw e
+      }
+    }
+
     try {
-      val existing = userDocRef.get().await()
+      val existing = existingUserSnap ?: userDocRef.get().await()
       if (!existing.exists()) {
         val cleanEmail = (auth.currentUser?.email ?: "").take(120)
         userDocRef
@@ -774,35 +904,6 @@ class MessRepository(
           .await()
       }
     }.onFailure { if (it is CancellationException) throw it }
-
-    if (!groupId.isNullOrBlank() && member != null && !member.isRemoved && member.linkedUid == uid) {
-      val memberRef = db.collection("messGroups").document(groupId).collection("members").document(member.id)
-      try {
-        memberRef
-          .update(
-            mapOf(
-              "name" to cleanName,
-              "updatedAt" to FieldValue.serverTimestamp(),
-            )
-          )
-          .await()
-      } catch (e: CancellationException) {
-        throw e
-      } catch (e: Exception) {
-        val firestoreErr = (e as? com.google.firebase.firestore.FirebaseFirestoreException)
-          ?: (e.cause as? com.google.firebase.firestore.FirebaseFirestoreException)
-        if (firestoreErr?.code == com.google.firebase.firestore.FirebaseFirestoreException.Code.PERMISSION_DENIED) {
-          Log.w(
-            TAG,
-            "Member document rename in Firestore was denied by server rules. Falling back gracefully to user profile name.",
-            e,
-          )
-        } else {
-          handleFirestoreError(e, OperationType.UPDATE, memberRef.path)
-          throw e
-        }
-      }
-    }
   }
 
   suspend fun updateMyMemberPhoto(
