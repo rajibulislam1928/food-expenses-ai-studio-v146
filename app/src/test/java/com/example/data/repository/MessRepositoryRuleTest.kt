@@ -743,12 +743,12 @@ class MessRepositoryRuleTest : FirestoreEmulatorTestBase() {
   }
 
   @Test
-  fun syncFromServer_pullsAllGroupCollectionsForJoinedMember() = runBlocking {
+  fun syncFromServer_pullsAllGroupCollectionsForJoinedMember() = runBlocking<Unit> {
     val suffix = UUID.randomUUID().toString().take(8)
     val mgrEmail = "sync_mgr_$suffix@test.com"
     val memberEmail = "sync_mem_$suffix@test.com"
 
-    signInTestUser(mgrEmail)
+    val mgrUid = signInTestUser(mgrEmail)
     val mgrRepo = MessRepository(firestore, auth)
     mgrRepo.ensureUserProfile("Manager", mgrEmail).getOrThrow()
     val groupId = withTimeout(DEFAULT_TIMEOUT_MS) {
@@ -761,18 +761,37 @@ class MessRepositoryRuleTest : FirestoreEmulatorTestBase() {
     }
     val group = firestore.collection("messGroups").document(groupId).get(Source.SERVER).await()
       .toObject(MessGroup::class.java)!!
+    val mgrMember = firestore.collection("messGroups").document(groupId).collection("members")
+      .whereEqualTo("linkedUid", mgrUid).get(Source.SERVER).await()
+      .toObjects(MessMember::class.java).single()
+    withTimeout(DEFAULT_TIMEOUT_MS) {
+      mgrRepo.addTransaction(
+        group = group,
+        cycleId = group.activeCycleId,
+        type = TransactionType.BAZAAR,
+        title = "Shared Rice",
+        notes = "",
+        amount = 120.0,
+        paidByMemberId = mgrMember.id,
+        dateEpochDay = LocalDate.now().toEpochDay(),
+        actorName = "Manager",
+        targetMemberName = "Manager",
+      ).getOrThrow()
+    }
 
-    signInTestUser(memberEmail)
+    val memberUid = signInTestUser(memberEmail)
     val memberRepo = MessRepository(firestore, auth)
     memberRepo.ensureUserProfile("Member", memberEmail).getOrThrow()
     withTimeout(DEFAULT_TIMEOUT_MS) {
       memberRepo.joinMessGroupByInviteCode(group.inviteCode, "Member").getOrThrow()
     }
 
-    withTimeout(DEFAULT_TIMEOUT_MS) {
+    val logs = withTimeout(DEFAULT_TIMEOUT_MS) {
       memberRepo.syncFromServer(groupId).getOrThrow()
-      memberRepo.fetchRecentActivityLogsOnce(auth.currentUser!!.uid).getOrThrow()
+      memberRepo.fetchRecentActivityLogsOnce(memberUid).getOrThrow()
     }
+    assertEquals(1, logs.size)
+    assertTrue(logs.single().second.any { it.title == "Shared Rice" })
   }
 
   private companion object {
