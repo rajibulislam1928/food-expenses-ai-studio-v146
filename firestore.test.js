@@ -1251,3 +1251,19 @@ test("Hardened access control enforces ownership, closed-cycle locks, memberUids
   rotateBatch.delete(aliceDb.collection("messInvites").doc("HRD123"));
   await assertSucceeds(rotateBatch.commit());
 });
+
+test("Read (get/list) rules never call existsAfter or getAfter", () => {
+  const rules = fs.readFileSync("./firestore.rules", "utf8");
+  const isGroupMemberBody = rules.match(/function\s+isGroupMember\([^)]*\)\s*\{([^}]*)\}/)?.[1] || "";
+  if (isGroupMemberBody.includes("existsAfter") || isGroupMemberBody.includes("getAfter") || isGroupMemberBody.includes("groupData(")) {
+    throw new Error("isGroupMember() is called by get/list rules and must never reference existsAfter, getAfter, or groupData");
+  }
+  const readRuleLines = rules
+    .split("\n")
+    .filter((line) => /^\s*allow\s+(get|list|read)\b/.test(line));
+  for (const line of readRuleLines) {
+    if (line.includes("existsAfter") || line.includes("getAfter") || line.includes("groupData(")) {
+      throw new Error(`Read rule must not use after-write functions: ${line.trim()}`);
+    }
+  }
+});

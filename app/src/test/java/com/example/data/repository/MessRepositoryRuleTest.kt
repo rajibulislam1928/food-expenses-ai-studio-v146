@@ -742,6 +742,39 @@ class MessRepositoryRuleTest : FirestoreEmulatorTestBase() {
     assertEquals("Bob Across All Groups", g2SeenByAlice.first { it.linkedUid == bobUid }.name)
   }
 
+  @Test
+  fun syncFromServer_pullsAllGroupCollectionsForJoinedMember() = runBlocking {
+    val suffix = UUID.randomUUID().toString().take(8)
+    val mgrEmail = "sync_mgr_$suffix@test.com"
+    val memberEmail = "sync_mem_$suffix@test.com"
+
+    signInTestUser(mgrEmail)
+    val mgrRepo = MessRepository(firestore, auth)
+    mgrRepo.ensureUserProfile("Manager", mgrEmail).getOrThrow()
+    val groupId = withTimeout(DEFAULT_TIMEOUT_MS) {
+      mgrRepo.createMessGroup(
+        name = "Sync Mess $suffix",
+        currencySymbol = "৳",
+        cycleMode = CycleMode.MONTHLY,
+        creatorMemberName = "Manager",
+      ).getOrThrow()
+    }
+    val group = firestore.collection("messGroups").document(groupId).get(Source.SERVER).await()
+      .toObject(MessGroup::class.java)!!
+
+    signInTestUser(memberEmail)
+    val memberRepo = MessRepository(firestore, auth)
+    memberRepo.ensureUserProfile("Member", memberEmail).getOrThrow()
+    withTimeout(DEFAULT_TIMEOUT_MS) {
+      memberRepo.joinMessGroupByInviteCode(group.inviteCode, "Member").getOrThrow()
+    }
+
+    withTimeout(DEFAULT_TIMEOUT_MS) {
+      memberRepo.syncFromServer(groupId).getOrThrow()
+      memberRepo.fetchRecentActivityLogsOnce(auth.currentUser!!.uid).getOrThrow()
+    }
+  }
+
   private companion object {
     const val DEFAULT_TIMEOUT_MS = 6000L
     const val FLOW_TIMEOUT_MS = 4000L

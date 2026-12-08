@@ -45,6 +45,7 @@ import com.example.update.AppUpdateUiState
 import com.example.update.AppUpdater
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
+import com.google.firebase.firestore.FirebaseFirestoreException
 import java.io.File
 import java.io.InputStream
 import java.time.LocalDate
@@ -474,9 +475,30 @@ class MessViewModel(
   }
 
   fun triggerManualSync() {
-    manualRefreshTrigger.value += 1
-    _lastSyncedMillis.value = System.currentTimeMillis()
-    _snackbarMessage.value = "Synced with cloud ledger"
+    if (_isBusy.value) return
+    val currentGroupId = (uiState.value as? MessUiState.Ready)?.data?.activeGroup?.id
+    viewModelScope.launch {
+      _isBusy.value = true
+      repository
+        .syncFromServer(currentGroupId)
+        .onSuccess {
+          manualRefreshTrigger.value += 1
+          _lastSyncedMillis.value = System.currentTimeMillis()
+          _snackbarMessage.value = "Synced with cloud ledger"
+        }
+        .onFailure { err ->
+          val root = err.unwrapFirestoreException() ?: err
+          _snackbarMessage.value =
+            if (root is FirebaseFirestoreException &&
+              root.code == FirebaseFirestoreException.Code.PERMISSION_DENIED
+            ) {
+              "Sync denied by Firestore rules. Deploy the latest firestore.rules to Firebase."
+            } else {
+              root.localizedMessage ?: "Could not sync with cloud ledger."
+            }
+        }
+      _isBusy.value = false
+    }
   }
 
   fun createMessGroup(

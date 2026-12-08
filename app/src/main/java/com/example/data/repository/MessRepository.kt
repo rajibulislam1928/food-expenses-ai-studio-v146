@@ -355,11 +355,11 @@ class MessRepository(
                 db.collection("messGroups").document(group.id).collection("activityLogs")
               val logsSnap =
                 try {
-                  logsCol.whereArrayContains("memberUids", uid).get(Source.SERVER).await()
+                  logsCol.get(Source.SERVER).await()
                 } catch (e: CancellationException) {
                   throw e
                 } catch (_: Exception) {
-                  logsCol.whereArrayContains("memberUids", uid).get().await()
+                  logsCol.get().await()
                 }
               val logs =
                 logsSnap
@@ -375,6 +375,31 @@ class MessRepository(
           .awaitAll()
       }
     }
+
+  suspend fun syncFromServer(activeGroupId: String?): Result<Unit> = runCatching {
+    val uid = requireUserId()
+    val userSnap = db.collection("users").document(uid).get(Source.SERVER).await()
+    val groupsSnap = db.collection("messGroups").whereArrayContains("memberUids", uid).get(Source.SERVER).await()
+    val profileActiveId = userSnap.getString("activeGroupId")?.trim().orEmpty()
+    val groupIds = groupsSnap.documents.map { it.id }.toSet()
+    val targetGroupId =
+      activeGroupId?.takeIf { it in groupIds }
+        ?: profileActiveId.takeIf { it in groupIds }
+        ?: groupsSnap.documents.firstOrNull()?.id
+
+    if (!targetGroupId.isNullOrBlank()) {
+      val groupRef = db.collection("messGroups").document(targetGroupId)
+      coroutineScope {
+        listOf("cycles", "members", "mealEntries", "transactions", "activityLogs")
+          .map { sub -> async { groupRef.collection(sub).get(Source.SERVER).await() } }
+          .awaitAll()
+      }
+    }
+  }.onFailure { err ->
+    if (err !is CancellationException) {
+      handleFirestoreError(err, OperationType.LIST, activeGroupId?.let { "messGroups/$it/sync" } ?: "messGroups")
+    }
+  }
 
   suspend fun createMessGroup(
     name: String,

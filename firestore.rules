@@ -21,14 +21,18 @@ service cloud.firestore {
       return resource.data;
     }
 
-    // Helper to safely fetch group data whether it is being created/modified in current batch or already exists
+    // Helper for write rules: safely fetch group data whether created/modified in current batch or already exists.
+    // Never call this from read (get/list) rules because Cloud Firestore rejects existsAfter/getAfter on reads.
     function groupData(groupId) {
       let groupPath = /databases/$(database)/documents/messGroups/$(groupId);
       return existsAfter(groupPath) ? getAfter(groupPath).data : get(groupPath).data;
     }
 
     function isGroupMember(groupId) {
-      return request.auth.uid in groupData(groupId).memberUids;
+      let groupPath = /databases/$(database)/documents/messGroups/$(groupId);
+      return isSignedIn() &&
+             exists(groupPath) &&
+             request.auth.uid in get(groupPath).data.memberUids;
     }
 
     // The group owner is the trusted manager for manager-only recovery/reset actions.
