@@ -88,7 +88,7 @@ fun MealsScreen(
     }
 
   LazyColumn(
-    modifier = Modifier.fillMaxSize(),
+    modifier = Modifier.fillMaxSize().testTag("meals_list"),
     contentPadding = PaddingValues(14.dp),
     verticalArrangement = Arrangement.spacedBy(10.dp),
   ) {

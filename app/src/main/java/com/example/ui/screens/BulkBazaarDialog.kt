@@ -89,11 +89,9 @@ fun BulkBazaarDialog(
     paidByMemberId: String,
     dateEpochDay: Long,
   ) -> Unit,
+  todayEpochDay: Long = LocalDate.now().toEpochDay(),
 ) {
-  val initialDate = remember(activeCycle?.id) {
-    clampEpochDayToCycle(LocalDate.now().toEpochDay(), activeCycle)
-  }
-  var dateEpochDay by remember(activeCycle?.id) { mutableLongStateOf(initialDate) }
+  var dateEpochDay by remember(todayEpochDay) { mutableLongStateOf(todayEpochDay) }
   var paidById by remember { mutableStateOf(MessTransaction.POOL_PAYER_ID) }
   var sharedNotes by remember { mutableStateOf("") }
   var nextRowId by remember { mutableIntStateOf(4) }
@@ -221,7 +219,7 @@ fun BulkBazaarDialog(
           contentAlignment = Alignment.TopCenter,
         ) {
           LazyColumn(
-            modifier = Modifier.fillMaxWidth().widthIn(max = 680.dp),
+            modifier = Modifier.fillMaxWidth().widthIn(max = 680.dp).testTag("bulk_bazaar_list"),
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
           ) {
@@ -242,6 +240,7 @@ fun BulkBazaarDialog(
                     activeCycle = activeCycle,
                     onDateSelected = { dateEpochDay = it },
                     tagPrefix = "bulk",
+                    todayEpochDay = todayEpochDay,
                   )
 
                   Text("Paid From / By", style = MaterialTheme.typography.labelLarge)

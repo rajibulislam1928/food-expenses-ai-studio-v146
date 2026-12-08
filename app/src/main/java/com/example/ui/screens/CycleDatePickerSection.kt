@@ -17,7 +17,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.SelectableDates
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDatePickerState
@@ -58,11 +57,10 @@ fun CycleDatePickerSection(
   activeCycle: MessCycle?,
   onDateSelected: (Long) -> Unit,
   tagPrefix: String = "tx",
+  todayEpochDay: Long = LocalDate.now().toEpochDay(),
 ) {
-  val today = remember { LocalDate.now().toEpochDay() }
+  val today = todayEpochDay
   val yesterday = today - 1L
-  val todayInCycle = remember(today, activeCycle) { isEpochDayInCycle(today, activeCycle) }
-  val yesterdayInCycle = remember(yesterday, activeCycle) { isEpochDayInCycle(yesterday, activeCycle) }
 
   var showDatePicker by remember { mutableStateOf(false) }
 
@@ -94,22 +92,18 @@ fun CycleDatePickerSection(
       horizontalArrangement = Arrangement.spacedBy(8.dp),
       verticalAlignment = Alignment.CenterVertically,
     ) {
-      if (todayInCycle) {
-        LiquidGlassToggleChip(
-          selected = selectedEpochDay == today,
-          onClick = { onDateSelected(today) },
-          label = { Text("Today") },
-          modifier = Modifier.height(48.dp).testTag("${tagPrefix}_date_today"),
-        )
-      }
-      if (yesterdayInCycle) {
-        LiquidGlassToggleChip(
-          selected = selectedEpochDay == yesterday,
-          onClick = { onDateSelected(yesterday) },
-          label = { Text("Yesterday") },
-          modifier = Modifier.height(48.dp).testTag("${tagPrefix}_date_yesterday"),
-        )
-      }
+      LiquidGlassToggleChip(
+        selected = selectedEpochDay == today,
+        onClick = { onDateSelected(today) },
+        label = { Text("Today") },
+        modifier = Modifier.height(48.dp).testTag("${tagPrefix}_date_today"),
+      )
+      LiquidGlassToggleChip(
+        selected = selectedEpochDay == yesterday,
+        onClick = { onDateSelected(yesterday) },
+        label = { Text("Yesterday") },
+        modifier = Modifier.height(48.dp).testTag("${tagPrefix}_date_yesterday"),
+      )
       OutlinedButton(
         onClick = { showDatePicker = true },
         modifier = Modifier.weight(1f).height(48.dp).testTag("${tagPrefix}_pick_date_button"),
@@ -127,29 +121,11 @@ fun CycleDatePickerSection(
   }
 
   if (showDatePicker) {
-    val cycleStart = activeCycle?.startDateEpochDay
-    val cycleEnd = activeCycle?.endDateEpochDay
-    val hasValidRange = cycleStart != null && cycleEnd != null && cycleEnd >= cycleStart
     val initialMillis = selectedEpochDay * MILLIS_PER_DAY
-
     val datePickerState =
       rememberDatePickerState(
         initialSelectedDateMillis = initialMillis,
-        selectableDates =
-          object : SelectableDates {
-            override fun isSelectableDate(utcTimeMillis: Long): Boolean {
-              if (!hasValidRange) return true
-              val day = Math.floorDiv(utcTimeMillis, MILLIS_PER_DAY)
-              return day in cycleStart!!..cycleEnd!!
-            }
-
-            override fun isSelectableYear(year: Int): Boolean {
-              if (!hasValidRange) return true
-              val startYear = LocalDate.ofEpochDay(cycleStart!!).year
-              val endYear = LocalDate.ofEpochDay(cycleEnd!!).year
-              return year in startYear..endYear
-            }
-          },
+        initialDisplayedMonthMillis = initialMillis,
       )
 
     DatePickerDialog(
@@ -159,10 +135,11 @@ fun CycleDatePickerSection(
           onClick = {
             datePickerState.selectedDateMillis?.let { millis ->
               val pickedDay = Math.floorDiv(millis, MILLIS_PER_DAY)
-              onDateSelected(clampEpochDayToCycle(pickedDay, activeCycle))
+              onDateSelected(pickedDay)
             }
             showDatePicker = false
           },
+          enabled = datePickerState.selectedDateMillis != null,
           modifier = Modifier.testTag("${tagPrefix}_confirm_date_button"),
         ) {
           Text(stringResource(R.string.confirm_date))

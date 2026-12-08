@@ -438,15 +438,13 @@ fun AddTransactionSheet(
     paidByMemberId: String,
     dateEpochDay: Long,
   ) -> Unit,
+  todayEpochDay: Long = LocalDate.now().toEpochDay(),
 ) {
   var selectedType by remember { mutableStateOf(initialType) }
   var title by remember { mutableStateOf("") }
   var notes by remember { mutableStateOf("") }
   var amountText by remember { mutableStateOf("") }
-  val initialDate = remember(activeCycle?.id) {
-    clampEpochDayToCycle(LocalDate.now().toEpochDay(), activeCycle)
-  }
-  var dateEpochDay by remember(activeCycle?.id) { mutableLongStateOf(initialDate) }
+  var dateEpochDay by remember(todayEpochDay) { mutableLongStateOf(todayEpochDay) }
 
   var paidById by remember(selectedType, members) {
     mutableStateOf(
@@ -552,6 +550,7 @@ fun AddTransactionSheet(
         activeCycle = activeCycle,
         onDateSelected = { dateEpochDay = it },
         tagPrefix = "tx",
+        todayEpochDay = todayEpochDay,
       )
 
       Text(
