@@ -126,12 +126,12 @@ class OfflineOnlineSyncViewModelTest {
   }
 
   @Test
-  fun addMealOnline_savesWithGuestMealDisplay_andClearsPendingQueue() = runTest {
+  fun addMealOnline_savesWithGuestMealDisplay_andClearsPendingQueue() = runTest(testDispatcher) {
     val repo = FakeMessRepository(group, activeCycle, listOf(memberA))
     val network = MutableNetworkConnectivityProvider(true)
     val vm = createViewModel(repo, network)
-    val collectJob = backgroundScope.launch { vm.uiState.collect {} }
-    val syncCollectJob = backgroundScope.launch { vm.syncStatusState.collect {} }
+    val collectJob = backgroundScope.launch(testDispatcher) { vm.uiState.collect {} }
+    val syncCollectJob = backgroundScope.launch(testDispatcher) { vm.syncStatusState.collect {} }
 
     vm.addTransaction(TransactionType.BAZAAR, "Veggies", "", 100.0, memberA.id, dec8)
     vm.updateMealEntry(memberA.id, dec8, lunch = 1.0, dinner = 1.0, guestMeals = 2.0)
@@ -153,13 +153,13 @@ class OfflineOnlineSyncViewModelTest {
   }
 
   @Test
-  fun addMealOffline_savesLocallyWithGuestMealDisplay_andSurvivesRestart() = runTest {
+  fun addMealOffline_savesLocallyWithGuestMealDisplay_andSurvivesRestart() = runTest(testDispatcher) {
     val repo = FakeMessRepository(group, activeCycle, listOf(memberA))
     val network = MutableNetworkConnectivityProvider(false)
     val storeSuffix = "persist_meal_${UUID.randomUUID().toString().take(6)}"
     val vm = createViewModel(repo, network, prefsKeySuffix = storeSuffix)
-    val collectJob = backgroundScope.launch { vm.uiState.collect {} }
-    val syncCollectJob = backgroundScope.launch { vm.syncStatusState.collect {} }
+    val collectJob = backgroundScope.launch(testDispatcher) { vm.uiState.collect {} }
+    val syncCollectJob = backgroundScope.launch(testDispatcher) { vm.syncStatusState.collect {} }
 
     vm.updateMealEntry(memberA.id, dec8, lunch = 1.0, dinner = 1.0, guestMeals = 2.0)
 
@@ -177,7 +177,7 @@ class OfflineOnlineSyncViewModelTest {
 
     // Simulate app restart with same SharedPreferences-backed queue
     val vmRestarted = createViewModel(repo, network, prefsKeySuffix = storeSuffix)
-    val restartedJob = backgroundScope.launch { vmRestarted.uiState.collect {} }
+    val restartedJob = backgroundScope.launch(testDispatcher) { vmRestarted.uiState.collect {} }
     val readyAfterRestart = (vmRestarted.uiState.value as MessUiState.Ready).data
     assertEquals(1, vmRestarted.pendingSyncOps.value.size)
     assertEquals(4.0, readyAfterRestart.summary.totalMeals, 0.001)
@@ -186,12 +186,12 @@ class OfflineOnlineSyncViewModelTest {
   }
 
   @Test
-  fun addExpenseOffline_savesLocally_keepsBusyFalse_andSyncReportsStillOffline() = runTest {
+  fun addExpenseOffline_savesLocally_keepsBusyFalse_andSyncReportsStillOffline() = runTest(testDispatcher) {
     val repo = FakeMessRepository(group, activeCycle, listOf(memberA))
     val network = MutableNetworkConnectivityProvider(false)
     val vm = createViewModel(repo, network)
-    val collectJob = backgroundScope.launch { vm.uiState.collect {} }
-    val syncCollectJob = backgroundScope.launch { vm.syncStatusState.collect {} }
+    val collectJob = backgroundScope.launch(testDispatcher) { vm.uiState.collect {} }
+    val syncCollectJob = backgroundScope.launch(testDispatcher) { vm.syncStatusState.collect {} }
 
     vm.addTransaction(TransactionType.BAZAAR, "Fish & Rice", "Fresh", 300.0, memberA.id, dec8)
 
@@ -213,12 +213,12 @@ class OfflineOnlineSyncViewModelTest {
   }
 
   @Test
-  fun syncAfterReconnect_uploadsQueuedMealExpenseAndBulkWithoutDuplicatesOnRetry() = runTest {
+  fun syncAfterReconnect_uploadsQueuedMealExpenseAndBulkWithoutDuplicatesOnRetry() = runTest(testDispatcher) {
     val repo = FakeMessRepository(group, activeCycle, listOf(memberA))
     val network = MutableNetworkConnectivityProvider(false)
     val vm = createViewModel(repo, network)
-    val collectJob = backgroundScope.launch { vm.uiState.collect {} }
-    val syncCollectJob = backgroundScope.launch { vm.syncStatusState.collect {} }
+    val collectJob = backgroundScope.launch(testDispatcher) { vm.uiState.collect {} }
+    val syncCollectJob = backgroundScope.launch(testDispatcher) { vm.syncStatusState.collect {} }
 
     vm.updateMealEntry(memberA.id, dec8, lunch = 1.0, dinner = 1.0, guestMeals = 2.0)
     vm.addTransaction(TransactionType.BAZAAR, "Chicken", "", 200.0, memberA.id, dec8)
@@ -260,13 +260,13 @@ class OfflineOnlineSyncViewModelTest {
   }
 
   @Test
-  fun retryAfterTimedOutServerCommit_doesNotDuplicateExpense() = runTest {
+  fun retryAfterTimedOutServerCommit_doesNotDuplicateExpense() = runTest(testDispatcher) {
     val repo = FakeMessRepository(group, activeCycle, listOf(memberA))
     // Simulate server storing tx on initial write, but throwing transient network error before ACK returns
     repo.failAfterServerCommitWith = IOException("Timed out waiting for ACK")
     val network = MutableNetworkConnectivityProvider(true)
     val vm = createViewModel(repo, network)
-    val collectJob = backgroundScope.launch { vm.uiState.collect {} }
+    val collectJob = backgroundScope.launch(testDispatcher) { vm.uiState.collect {} }
 
     vm.addTransaction(TransactionType.BAZAAR, "Eggs", "", 150.0, memberA.id, dec8)
 
@@ -289,12 +289,12 @@ class OfflineOnlineSyncViewModelTest {
   }
 
   @Test
-  fun permissionDeniedAndUnauthenticatedErrors_showRealReasonAndRecoverOnSync() = runTest {
+  fun permissionDeniedAndUnauthenticatedErrors_showRealReasonAndRecoverOnSync() = runTest(testDispatcher) {
     val repo = FakeMessRepository(group, activeCycle, listOf(memberA))
     val network = MutableNetworkConnectivityProvider(true)
     val vm = createViewModel(repo, network)
-    val collectJob = backgroundScope.launch { vm.uiState.collect {} }
-    val syncCollectJob = backgroundScope.launch { vm.syncStatusState.collect {} }
+    val collectJob = backgroundScope.launch(testDispatcher) { vm.uiState.collect {} }
+    val syncCollectJob = backgroundScope.launch(testDispatcher) { vm.syncStatusState.collect {} }
 
     // 1. Permission Denied on addTransaction
     repo.nextError = FirebaseFirestoreException("Missing or insufficient permissions", Code.PERMISSION_DENIED)
@@ -328,12 +328,12 @@ class OfflineOnlineSyncViewModelTest {
   }
 
   @Test
-  fun missingCycleOrClosedCycle_showClearBlockingMessageInsteadOfSilentReturn() = runTest {
+  fun missingCycleOrClosedCycle_showClearBlockingMessageInsteadOfSilentReturn() = runTest(testDispatcher) {
     val closedCycle = activeCycle.copy(status = CycleStatus.CLOSED.name)
     val repo = FakeMessRepository(group, closedCycle, listOf(memberA))
     val network = MutableNetworkConnectivityProvider(true)
     val vm = createViewModel(repo, network)
-    val collectJob = backgroundScope.launch { vm.uiState.collect {} }
+    val collectJob = backgroundScope.launch(testDispatcher) { vm.uiState.collect {} }
 
     vm.addTransaction(TransactionType.BAZAAR, "Oil", "", 100.0, memberA.id, dec8)
     assertNotNull(vm.snackbarMessage.value)
