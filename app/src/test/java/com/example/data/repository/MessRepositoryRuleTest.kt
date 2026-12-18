@@ -915,7 +915,7 @@ class MessRepositoryRuleTest : FirestoreEmulatorTestBase() {
     // Manager tries to add a meal and an expense with STALE memberUids -> auto-refreshes and succeeds!
     signInTestUser("stale_mgr_$suffix@test.com")
     val today = LocalDate.now().toEpochDay()
-    withTimeout(DEFAULT_TIMEOUT_MS) {
+    withTimeout(10_000L) {
       mgrRepo.upsertMealEntry(
         group = staleGroupBeforeJoin,
         cycleId = staleGroupBeforeJoin.activeCycleId,

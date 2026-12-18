@@ -470,7 +470,7 @@ class MessRepository(
     currencySymbol: String,
     cycleMode: CycleMode,
     creatorMemberName: String,
-    initialMemberNames: List<String> = emptyList(),
+    initialMemberNames: List<String>,
   ): Result<String> = runCatching {
     val uid = requireUserId()
     val groupRef = db.collection("messGroups").document()
@@ -720,7 +720,7 @@ class MessRepository(
     members: List<MessMember>,
     meals: List<MealEntry>,
     transactions: List<MessTransaction>,
-    activityLogs: List<MessActivityLog> = emptyList(),
+    activityLogs: List<MessActivityLog>,
   ) {
     val targetUids = group.memberUids
     if (targetUids.isEmpty()) return
