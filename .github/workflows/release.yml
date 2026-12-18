@@ -118,7 +118,7 @@ jobs:
           set -euo pipefail
           FB_TEST_DIR="$RUNNER_TEMP/firebase-test-tools"
           mkdir -p "$FB_TEST_DIR"
-          npm --prefix "$FB_TEST_DIR" install --no-save firebase-tools @firebase/rules-unit-testing firebase >/dev/null
+          npm --prefix "$FB_TEST_DIR" install --no-save firebase-tools@15.38.1 @firebase/rules-unit-testing firebase >/dev/null
           PATH="$FB_TEST_DIR/node_modules/.bin:$PATH" \
           NODE_PATH="$FB_TEST_DIR/node_modules" \
           firebase emulators:exec --project demo-no-project --only auth,firestore \
