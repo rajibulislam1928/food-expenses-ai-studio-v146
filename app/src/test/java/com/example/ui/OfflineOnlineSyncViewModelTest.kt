@@ -520,12 +520,12 @@ class OfflineOnlineSyncViewModelTest {
       cycleMode: CycleMode,
       creatorMemberName: String,
       initialMemberNames: List<String>,
-    ): Result<String> = Result.success(groupId)
+    ): Result<String> = Result.success(groupsFlow.value.first().id)
 
     override suspend fun joinMessGroupByInviteCode(
       rawInviteCode: String,
       memberDisplayName: String,
-    ): Result<String> = Result.success(groupId)
+    ): Result<String> = Result.success(groupsFlow.value.first().id)
 
     override suspend fun propagateMemberUidsIfNeeded(
       group: MessGroup,
