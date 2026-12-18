@@ -9,6 +9,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import com.example.data.model.CycleStatus
 import com.example.data.model.MealEntry
@@ -123,20 +124,20 @@ class GuestMealDisplayTest {
       }
     }
 
-    composeRule.onNodeWithTag("meals_list").performScrollToNode(hasTestTag("meal_g_m1_inc"))
-    composeRule.onNodeWithTag("meals_member_m1_own_meals").assertTextEquals("8")
+    composeRule.onNodeWithTag("meals_list").performScrollToNode(hasTestTag("meals_member_row_m1"))
+    composeRule.onNodeWithTag("meals_member_m1_own_meals").performScrollTo().assertTextEquals("8")
     composeRule.onNodeWithTag("meals_member_m1_guest_meals").assertTextEquals("0")
     composeRule.onNodeWithTag("meals_member_m1_total_meals").assertTextEquals("8")
     composeRule.onNodeWithTag("meals_member_m1_total_cost").assertTextEquals("₹400")
 
     // Add 2 guest meals as Member A (900 / 20 = ₹45/meal -> A total 10 meals, A cost increases from ₹400 to ₹450)
-    composeRule.onNodeWithTag("meal_g_m1_inc").performClick()
+    composeRule.onNodeWithTag("meal_g_m1_inc").performScrollTo().performClick()
     composeRule.waitForIdle()
     composeRule.onNodeWithTag("meal_g_m1_inc").performClick()
     composeRule.waitForIdle()
 
     assertEquals(2.0, entries.first { it.memberId == "m1" }.guestMeals, 0.001)
-    composeRule.onNodeWithTag("meals_member_m1_own_meals").assertTextEquals("8")
+    composeRule.onNodeWithTag("meals_member_m1_own_meals").performScrollTo().assertTextEquals("8")
     composeRule.onNodeWithTag("meals_member_m1_guest_meals").assertTextEquals("2")
     composeRule.onNodeWithTag("meals_member_m1_total_meals").assertTextEquals("10")
     composeRule.onNodeWithTag("meals_member_m1_total_cost").assertTextEquals("₹450")
@@ -175,11 +176,11 @@ class GuestMealDisplayTest {
       }
     }
 
-    composeRule.onNodeWithTag("overview_list").performScrollToNode(hasTestTag("overview_member_m1_own_meals"))
-    composeRule.onNodeWithTag("overview_member_m1_own_meals").assertTextEquals("4")
-    composeRule.onNodeWithTag("overview_member_m1_guest_meals").assertTextEquals("2")
-    composeRule.onNodeWithTag("overview_member_m1_total_meals").assertTextEquals("6")
-    composeRule.onNodeWithTag("overview_member_m1_total_cost").assertTextEquals("₹300")
+    composeRule.onNodeWithTag("overview_list").performScrollToNode(hasTestTag("overview_member_row_m1"))
+    composeRule.onNodeWithTag("overview_member_m1_own_meals", useUnmergedTree = true).performScrollTo().assertTextEquals("4")
+    composeRule.onNodeWithTag("overview_member_m1_guest_meals", useUnmergedTree = true).assertTextEquals("2")
+    composeRule.onNodeWithTag("overview_member_m1_total_meals", useUnmergedTree = true).assertTextEquals("6")
+    composeRule.onNodeWithTag("overview_member_m1_total_cost", useUnmergedTree = true).assertTextEquals("₹300")
 
     composeRule.onNodeWithTag("overview_list").performScrollToNode(hasTestTag("overview_guest_entries_section"))
     composeRule.onNodeWithText("Guest derived from: Member A").fetchSemanticsNode()
@@ -219,8 +220,8 @@ class GuestMealDisplayTest {
       }
     }
 
-    composeRule.onNodeWithTag("ledger_list").performScrollToNode(hasTestTag("ledger_member_m1_own_meals"))
-    composeRule.onNodeWithTag("ledger_member_m1_own_meals").assertTextEquals("4")
+    composeRule.onNodeWithTag("ledger_list").performScrollToNode(hasTestTag("ledger_member_row_m1"))
+    composeRule.onNodeWithTag("ledger_member_m1_own_meals").performScrollTo().assertTextEquals("4")
     composeRule.onNodeWithTag("ledger_member_m1_guest_meals").assertTextEquals("2")
     composeRule.onNodeWithTag("ledger_member_m1_total_meals").assertTextEquals("6")
     composeRule.onNodeWithTag("ledger_member_m1_total_cost").assertTextEquals("₹300")

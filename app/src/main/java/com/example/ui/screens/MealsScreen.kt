@@ -296,7 +296,7 @@ private fun MemberMealCard(
   val memberDisplayName = member.name.ifBlank { "Unknown member" }
 
   LiquidGlassSurfaceCard(
-    modifier = Modifier.fillMaxWidth(),
+    modifier = Modifier.fillMaxWidth().testTag("meals_member_row_${member.id}"),
     shape = RoundedCornerShape(16.dp),
   ) {
     Column(

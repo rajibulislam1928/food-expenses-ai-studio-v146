@@ -756,7 +756,7 @@ private fun BalanceSheetCard(
   val dateFormatter = remember { DateTimeFormatter.ofPattern("MMM d", Locale.US) }
 
   LiquidGlassSurfaceCard(
-    modifier = Modifier.fillMaxWidth(),
+    modifier = Modifier.fillMaxWidth().testTag("ledger_member_row_${standing.member.id}"),
     shape = RoundedCornerShape(16.dp),
   ) {
     Column(

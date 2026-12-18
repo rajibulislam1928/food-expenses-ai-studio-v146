@@ -755,7 +755,10 @@ private fun MemberStandingPreviewRow(
   val balanceColor = if (!hasNegativeBalance) positiveColor else negativeColor
 
   LiquidGlassSurfaceCard(
-    modifier = Modifier.fillMaxWidth().clickable(onClick = onClick),
+    modifier =
+      Modifier.fillMaxWidth()
+        .testTag("overview_member_row_${standing.member.id}")
+        .clickable(onClick = onClick),
     shape = RoundedCornerShape(16.dp),
   ) {
     Column(
