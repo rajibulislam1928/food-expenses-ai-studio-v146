@@ -9,12 +9,17 @@ import com.example.BuildConfig
 import com.example.auth.GoogleSignInOutcome
 import com.example.auth.isGoogleProviderLinked
 import com.example.auth.signInOrSwitchWithGoogle as performGoogleSignInOrSwitch
+import com.example.data.AndroidNetworkConnectivityProvider
+import com.example.data.MutableNetworkConnectivityProvider
+import com.example.data.NetworkConnectivityProvider
 import com.example.data.export.DownloadPhase
 import com.example.data.export.DownloadedReportResult
 import com.example.data.export.ExportScope
 import com.example.data.export.ReportDownloader
 import com.example.data.export.ReportFormat
 import com.example.data.export.XlsxCodec
+import com.example.data.formatFirestoreActionError
+import com.example.data.isRetryableSyncFailure
 import com.example.data.model.CycleMode
 import com.example.data.model.CycleStatus
 import com.example.data.model.MealEntry
@@ -29,7 +34,15 @@ import com.example.data.model.UserProfile
 import com.example.data.preferences.ExpenseBannerPreferences
 import com.example.data.preferences.NotificationPreferences
 import com.example.data.preferences.NotificationPrefsSnapshot
-import com.example.data.repository.MessRepository
+import com.example.data.repository.MessRepositoryApi
+import com.example.data.sync.AddBulkBazaarOp
+import com.example.data.sync.AddTransactionOp
+import com.example.data.sync.InMemoryPendingSyncPersistence
+import com.example.data.sync.PendingSyncOp
+import com.example.data.sync.PendingSyncStore
+import com.example.data.sync.SharedPrefsPendingSyncPersistence
+import com.example.data.sync.SyncOperationStatus
+import com.example.data.sync.UpsertMealOp
 import com.example.data.unwrapFirestoreException
 import com.example.domain.BulkBazaarItem
 import com.example.domain.CycleSummary
@@ -59,12 +72,17 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 enum class MessTab {
@@ -106,6 +124,31 @@ sealed interface MessUiState {
   data class Error(val message: String) : MessUiState
 }
 
+data class SyncStatusUi(
+  val isOnline: Boolean = true,
+  val isSyncing: Boolean = false,
+  val pendingCount: Int = 0,
+  val failedCount: Int = 0,
+  val latestError: String? = null,
+) {
+  val totalQueuedCount: Int
+    get() = pendingCount + failedCount
+
+  val hasAttentionNeeded: Boolean
+    get() = !isOnline || totalQueuedCount > 0 || isSyncing
+
+  val pillLabel: String
+    get() =
+      when {
+        isSyncing -> "Syncing…"
+        failedCount > 0 -> "Sync Error ($failedCount)"
+        !isOnline && pendingCount > 0 -> "Offline · $pendingCount queued"
+        !isOnline -> "Offline"
+        pendingCount > 0 -> "Pending Sync ($pendingCount)"
+        else -> "Live Sync"
+      }
+}
+
 sealed interface DownloadUiState {
   data object Hidden : DownloadUiState
   data class ReadyToDownload(
@@ -131,7 +174,7 @@ sealed interface DownloadUiState {
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class MessViewModel(
-  private val repository: MessRepository,
+  private val repository: MessRepositoryApi,
   private val currentUserId: String,
   private val userDisplayName: String,
   private val userEmail: String,
@@ -139,7 +182,30 @@ class MessViewModel(
   private val notificationPreferences: NotificationPreferences? = null,
   private val applicationContext: Context? = null,
   private val appVersionName: String = BuildConfig.VERSION_NAME,
+  networkProvider: NetworkConnectivityProvider? = null,
+  pendingSyncStore: PendingSyncStore? = null,
 ) : ViewModel() {
+
+  private val connectivityProvider: NetworkConnectivityProvider =
+    networkProvider
+      ?: applicationContext?.let { AndroidNetworkConnectivityProvider(it) }
+      ?: MutableNetworkConnectivityProvider(true)
+
+  private val ownsConnectivityProvider: Boolean = networkProvider == null
+
+  private val pendingStore: PendingSyncStore =
+    pendingSyncStore
+      ?: PendingSyncStore(
+        userId = currentUserId,
+        persistence =
+          applicationContext?.let { SharedPrefsPendingSyncPersistence(it) }
+            ?: InMemoryPendingSyncPersistence(),
+      )
+
+  private val syncMutex = Mutex()
+  private val _isSyncing = MutableStateFlow(false)
+  val isSyncing: StateFlow<Boolean> = _isSyncing.asStateFlow()
+  val pendingSyncOps: StateFlow<List<PendingSyncOp>> = pendingStore.ops
 
   private val _selectedTab = MutableStateFlow(MessTab.OVERVIEW)
   val selectedTab: StateFlow<MessTab> = _selectedTab.asStateFlow()
@@ -202,6 +268,29 @@ class MessViewModel(
   private val viewedCycleByGroupId = MutableStateFlow<Map<String, String>>(emptyMap())
   private var observedGroupForSnackId: String = ""
 
+  val syncStatusState: StateFlow<SyncStatusUi> =
+    combine(
+      connectivityProvider.isOnline,
+      _isSyncing,
+      pendingStore.ops,
+    ) { isOnline, syncing, ops ->
+      val failed = ops.filter { it.status == SyncOperationStatus.FAILED }
+      val pending = ops.filter { it.status != SyncOperationStatus.FAILED }
+      val latestErr = failed.lastOrNull()?.lastError ?: pending.lastOrNull()?.lastError
+      SyncStatusUi(
+        isOnline = isOnline,
+        isSyncing = syncing,
+        pendingCount = pending.size,
+        failedCount = failed.size,
+        latestError = latestErr,
+      )
+    }
+      .stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000L),
+        initialValue = SyncStatusUi(isOnline = connectivityProvider.isOnlineNow()),
+      )
+
   init {
     viewModelScope.launch {
       repository.ensureUserProfile(userDisplayName, userEmail).onFailure { err ->
@@ -211,6 +300,24 @@ class MessViewModel(
       if (applicationContext != null) {
         checkForAppUpdate(silentIfUpToDate = true)
       }
+    }
+    viewModelScope.launch {
+      connectivityProvider.isOnline
+        .drop(1)
+        .distinctUntilChanged()
+        .filter { it }
+        .collect {
+          if (pendingStore.currentOps().isNotEmpty()) {
+            flushPendingAndSync(showSuccessSnackbar = true)
+          }
+        }
+    }
+  }
+
+  override fun onCleared() {
+    super.onCleared()
+    if (ownsConnectivityProvider) {
+      connectivityProvider.unregister()
     }
   }
 
@@ -231,12 +338,30 @@ class MessViewModel(
             groups.firstOrNull { it.id == profile?.activeGroupId } ?: groups.first()
           val preferredCycleId = viewedCycles[activeGroup.id] ?: activeGroup.activeCycleId
           combine(
-            repository.observeGroupCycles(activeGroup.id, currentUserId),
-            repository.observeGroupMembers(activeGroup.id, currentUserId),
+            combine(
+              repository.observeGroupCycles(activeGroup.id, currentUserId),
+              repository.observeGroupMembers(activeGroup.id, currentUserId),
+              repository.observeGroupActivityLogs(activeGroup.id, currentUserId),
+              ::Triple,
+            ),
             repository.observeGroupMealEntries(activeGroup.id, currentUserId),
             repository.observeGroupTransactions(activeGroup.id, currentUserId),
-            repository.observeGroupActivityLogs(activeGroup.id, currentUserId),
-          ) { cycles, members, meals, transactions, activityLogs ->
+            pendingStore.ops,
+          ) { (cycles, members, activityLogs), remoteMeals, remoteTransactions, pendingOps ->
+            val meals =
+              PendingSyncStore.applyPendingMeals(
+                remoteMeals = remoteMeals,
+                pendingOps = pendingOps,
+                group = activeGroup,
+                currentUserId = currentUserId,
+              )
+            val transactions =
+              PendingSyncStore.applyPendingTransactions(
+                remoteTransactions = remoteTransactions,
+                pendingOps = pendingOps,
+                group = activeGroup,
+                currentUserId = currentUserId,
+              )
             val activeCycle =
               cycles.firstOrNull { it.id == preferredCycleId }
                 ?: cycles.firstOrNull { it.id == activeGroup.activeCycleId }
@@ -313,7 +438,7 @@ class MessViewModel(
         if (firestoreError == null && error is CancellationException) throw error
         val rootError = firestoreError ?: error
         Log.w(TAG, "Error observing mess data", rootError)
-        emit(MessUiState.Error(rootError.localizedMessage ?: "Failed to sync mess data."))
+        emit(MessUiState.Error(formatFirestoreActionError(rootError, "Sync mess ledger")))
       }
       .stateIn(
         scope = viewModelScope,
@@ -474,30 +599,156 @@ class MessViewModel(
     _snackbarMessage.value = message
   }
 
+  fun dismissFailedSyncItems() {
+    val activeGroupId = (uiState.value as? MessUiState.Ready)?.data?.activeGroup?.id
+    if (!activeGroupId.isNullOrBlank()) {
+      pendingStore.dismissFailedForGroup(activeGroupId)
+      _snackbarMessage.value = "Cleared failed sync items"
+    }
+  }
+
   fun triggerManualSync() {
-    if (_isBusy.value) return
-    val currentGroupId = (uiState.value as? MessUiState.Ready)?.data?.activeGroup?.id
     viewModelScope.launch {
-      _isBusy.value = true
-      repository
-        .syncFromServer(currentGroupId)
-        .onSuccess {
-          manualRefreshTrigger.value += 1
-          _lastSyncedMillis.value = System.currentTimeMillis()
-          _snackbarMessage.value = "Synced with cloud ledger"
+      flushPendingAndSync(showSuccessSnackbar = true)
+    }
+  }
+
+  private suspend fun flushPendingAndSync(showSuccessSnackbar: Boolean) {
+    if (syncMutex.isLocked) return
+    syncMutex.withLock {
+      val currentGroupId = (uiState.value as? MessUiState.Ready)?.data?.activeGroup?.id
+      val knownGroups =
+        (uiState.value as? MessUiState.Ready)?.data?.allGroups?.associateBy { it.id }.orEmpty()
+      val queuedOps = pendingStore.currentOps()
+
+      if (!connectivityProvider.isOnlineNow()) {
+        _snackbarMessage.value =
+          if (queuedOps.isNotEmpty()) {
+            "Still offline — ${queuedOps.size} local item(s) saved and queued for sync."
+          } else {
+            "Device is offline. Reconnect to sync with cloud ledger."
+          }
+        return@withLock
+      }
+
+      _isSyncing.value = true
+      try {
+        repository.wakeNetworkAndRefreshAuth(expectedUid = currentUserId).onFailure { authErr ->
+          val detail = formatFirestoreActionError(authErr, "Sync")
+          _snackbarMessage.value = detail
+          return@withLock
         }
-        .onFailure { err ->
-          val root = err.unwrapFirestoreException() ?: err
-          _snackbarMessage.value =
-            if (root is FirebaseFirestoreException &&
-              root.code == FirebaseFirestoreException.Code.PERMISSION_DENIED
-            ) {
-              "Sync denied by Firestore rules. Deploy the latest firestore.rules to Firebase."
-            } else {
-              root.localizedMessage ?: "Could not sync with cloud ledger."
+
+        val serverGroupsById =
+          runCatching { repository.fetchUserGroupsFromServer(currentUserId).associateBy { it.id } }
+            .getOrElse { emptyMap() }
+
+        var syncedCount = 0
+        var firstRemainingError: String? = null
+
+        for (op in queuedOps) {
+          val targetGroup = serverGroupsById[op.groupId] ?: knownGroups[op.groupId]
+          if (targetGroup == null) {
+            val missingErr = "Group ${op.groupId} is no longer accessible for this account."
+            pendingStore.updateStatus(op.operationId, SyncOperationStatus.FAILED, missingErr)
+            if (firstRemainingError == null) firstRemainingError = missingErr
+            continue
+          }
+
+          pendingStore.updateStatus(op.operationId, SyncOperationStatus.SYNCING, null)
+          val opResult: Result<Unit> =
+            when (op) {
+              is UpsertMealOp ->
+                repository.upsertMealEntry(
+                  group = targetGroup,
+                  cycleId = op.cycleId,
+                  memberId = op.memberId,
+                  dateEpochDay = op.dateEpochDay,
+                  lunch = op.lunch,
+                  dinner = op.dinner,
+                  guestMeals = op.guestMeals,
+                  targetMemberName = op.targetMemberName,
+                  actorName = op.actorName,
+                  expectedUid = currentUserId,
+                  activityLogId = op.logId(),
+                  checkIfLogExistsOnServer = true,
+                )
+              is AddTransactionOp -> {
+                val txType =
+                  TransactionType.entries.firstOrNull { it.name == op.typeName }
+                    ?: TransactionType.BAZAAR
+                repository
+                  .addTransaction(
+                    group = targetGroup,
+                    cycleId = op.cycleId,
+                    type = txType,
+                    title = op.title,
+                    notes = op.notes,
+                    amount = op.amount,
+                    paidByMemberId = op.paidByMemberId,
+                    dateEpochDay = op.dateEpochDay,
+                    actorName = op.actorName,
+                    targetMemberName = op.targetMemberName,
+                    expectedUid = currentUserId,
+                    txId = op.txId(),
+                    activityLogId = op.logId(),
+                    checkIfAlreadyExists = true,
+                  )
+                  .map { Unit }
+              }
+              is AddBulkBazaarOp ->
+                repository
+                  .addBulkBazaarTransactions(
+                    group = targetGroup,
+                    cycleId = op.cycleId,
+                    items = op.items,
+                    sharedNotes = op.sharedNotes,
+                    paidByMemberId = op.paidByMemberId,
+                    dateEpochDay = op.dateEpochDay,
+                    actorName = op.actorName,
+                    targetMemberName = op.targetMemberName,
+                    expectedUid = currentUserId,
+                    opIdPrefix = op.operationId,
+                    checkIfAlreadyExists = true,
+                  )
+                  .map { Unit }
+            }
+
+          opResult
+            .onSuccess {
+              pendingStore.removeIfMatching(op.operationId)
+              syncedCount++
+            }
+            .onFailure { err ->
+              if (err is CancellationException && !err.isRetryableSyncFailure()) throw err
+              val detail = formatFirestoreActionError(err, "Sync")
+              val status =
+                if (err.isRetryableSyncFailure()) SyncOperationStatus.PENDING
+                else SyncOperationStatus.FAILED
+              pendingStore.updateStatus(op.operationId, status, detail)
+              if (firstRemainingError == null) firstRemainingError = detail
             }
         }
-      _isBusy.value = false
+
+        val pullResult = repository.syncFromServer(currentGroupId, expectedUid = currentUserId)
+        pullResult
+          .onSuccess {
+            manualRefreshTrigger.value += 1
+            _lastSyncedMillis.value = System.currentTimeMillis()
+            when {
+              firstRemainingError != null -> _snackbarMessage.value = firstRemainingError
+              showSuccessSnackbar && syncedCount > 0 ->
+                _snackbarMessage.value = "Synced $syncedCount queued item(s) with cloud ledger"
+              showSuccessSnackbar -> _snackbarMessage.value = "Synced with cloud ledger"
+            }
+          }
+          .onFailure { err ->
+            if (err is CancellationException && !err.isRetryableSyncFailure()) throw err
+            _snackbarMessage.value = firstRemainingError ?: formatFirestoreActionError(err, "Sync")
+          }
+      } finally {
+        _isSyncing.value = false
+      }
     }
   }
 
@@ -827,6 +1078,32 @@ class MessViewModel(
     }
   }
 
+  private fun requireEditableContext(): Pair<MessDashboardData, MessCycle>? {
+    if (currentUserId.isBlank()) {
+      _snackbarMessage.value = "Unauthenticated: sign in before saving."
+      return null
+    }
+    val data = (uiState.value as? MessUiState.Ready)?.data
+    if (data == null) {
+      _snackbarMessage.value = "Mess ledger is still loading. Try again in a moment."
+      return null
+    }
+    val cycle = data.activeCycle
+    if (cycle == null || cycle.id.isBlank()) {
+      _snackbarMessage.value = "No active billing cycle found. Create or select a cycle in Ledger."
+      return null
+    }
+    if (cycle.status == CycleStatus.CLOSED.name) {
+      _snackbarMessage.value = "Closed cycles are locked. Switch to or start an active cycle to edit."
+      return null
+    }
+    if (!canCurrentUserEdit(data)) {
+      _snackbarMessage.value = "You don't have permission to edit meals and expenses."
+      return null
+    }
+    return data to cycle
+  }
+
   fun updateMealEntry(
     memberId: String,
     dateEpochDay: Long,
@@ -834,22 +1111,40 @@ class MessViewModel(
     dinner: Double,
     guestMeals: Double,
   ) {
-    val data = (uiState.value as? MessUiState.Ready)?.data ?: return
-    val cycle = data.activeCycle ?: return
-    if (cycle.status == CycleStatus.CLOSED.name) {
-      _snackbarMessage.value = "This cycle is closed. Switch to or start an active cycle to edit."
+    val (data, cycle) = requireEditableContext() ?: return
+    val targetMember = data.members.firstOrNull { it.id == memberId }
+    if (targetMember == null) {
+      _snackbarMessage.value = "Member not found in this group. Tap Sync and try again."
       return
     }
-    if (data.members.firstOrNull { it.id == memberId }?.isRemoved == true) {
+    if (targetMember.isRemoved) {
       _snackbarMessage.value = "Removed members' past meal entries are kept read-only."
       return
     }
-    if (!canCurrentUserEdit(data)) {
-      _snackbarMessage.value = "You don't have permission to edit meals and expenses."
+
+    val safeL = lunch.coerceIn(0.0, 20.0)
+    val safeD = dinner.coerceIn(0.0, 20.0)
+    val safeG = guestMeals.coerceIn(0.0, 50.0)
+    val actorName = currentActorName(data.members)
+    val op =
+      UpsertMealOp(
+        groupId = data.activeGroup.id,
+        cycleId = cycle.id,
+        memberId = memberId,
+        dateEpochDay = dateEpochDay,
+        lunch = safeL,
+        dinner = safeD,
+        guestMeals = safeG,
+        targetMemberName = targetMember.name,
+        actorName = actorName,
+      )
+    pendingStore.enqueueMeal(op)
+
+    if (!connectivityProvider.isOnlineNow()) {
+      _snackbarMessage.value = "Offline — saved meal locally. Tap Sync when online."
       return
     }
-    val targetMemberName = data.members.firstOrNull { it.id == memberId }?.name.orEmpty()
-    val actorName = currentActorName(data.members)
+
     viewModelScope.launch {
       repository
         .upsertMealEntry(
@@ -857,30 +1152,32 @@ class MessViewModel(
           cycleId = cycle.id,
           memberId = memberId,
           dateEpochDay = dateEpochDay,
-          lunch = lunch,
-          dinner = dinner,
-          guestMeals = guestMeals,
-          targetMemberName = targetMemberName,
+          lunch = safeL,
+          dinner = safeD,
+          guestMeals = safeG,
+          targetMemberName = targetMember.name,
           actorName = actorName,
+          expectedUid = currentUserId,
+          activityLogId = op.logId(),
         )
+        .onSuccess {
+          pendingStore.removeIfMatching(op.operationId)
+          _lastSyncedMillis.value = System.currentTimeMillis()
+        }
         .onFailure { err ->
-          _snackbarMessage.value = err.localizedMessage ?: "Failed to save meal entry."
+          val detail = formatFirestoreActionError(err, "Save meal")
+          val status =
+            if (err.isRetryableSyncFailure()) SyncOperationStatus.PENDING
+            else SyncOperationStatus.FAILED
+          pendingStore.updateStatus(op.operationId, status, detail)
+          _snackbarMessage.value = detail
         }
     }
   }
 
   fun copyYesterdayMeals(targetEpochDay: Long) {
     if (_isBusy.value) return
-    val data = (uiState.value as? MessUiState.Ready)?.data ?: return
-    val cycle = data.activeCycle ?: return
-    if (cycle.status == CycleStatus.CLOSED.name) {
-      _snackbarMessage.value = "Closed cycles cannot be edited."
-      return
-    }
-    if (!canCurrentUserEdit(data)) {
-      _snackbarMessage.value = "You don't have permission to edit meals and expenses."
-      return
-    }
+    val (data, cycle) = requireEditableContext() ?: return
     val yesterday = targetEpochDay - 1L
     val yesterdayEntries = data.cycleMeals.filter { it.dateEpochDay == yesterday }
     if (yesterdayEntries.isEmpty()) {
@@ -889,37 +1186,76 @@ class MessViewModel(
     }
     val memberNamesById = data.members.associate { it.id to it.name }
     val actorName = currentActorName(data.members)
-    viewModelScope.launch {
-      _isBusy.value = true
-      repository
-        .applyDayPresetToMembers(
-          group = data.activeGroup,
-          cycleId = cycle.id,
-          targetDateEpochDay = targetEpochDay,
-          entriesToWrite = yesterdayEntries,
-          memberNamesById = memberNamesById,
-          actorName = actorName,
+    if (!connectivityProvider.isOnlineNow()) {
+      yesterdayEntries.forEach { src ->
+        pendingStore.enqueueMeal(
+          UpsertMealOp(
+            groupId = data.activeGroup.id,
+            cycleId = cycle.id,
+            memberId = src.memberId,
+            dateEpochDay = targetEpochDay,
+            lunch = src.lunch.coerceIn(0.0, 20.0),
+            dinner = src.dinner.coerceIn(0.0, 20.0),
+            guestMeals = src.guestMeals.coerceIn(0.0, 50.0),
+            targetMemberName = memberNamesById[src.memberId].orEmpty(),
+            actorName = actorName,
+          )
         )
-        .onSuccess { _snackbarMessage.value = "Copied previous day's meals" }
-        .onFailure { err -> _snackbarMessage.value = err.localizedMessage ?: "Copy failed." }
-      _isBusy.value = false
+      }
+      _snackbarMessage.value = "Offline — copied yesterday's meals locally. Tap Sync when online."
+      return
+    }
+    viewModelScope.launch {
+      try {
+        _isBusy.value = true
+        repository
+          .applyDayPresetToMembers(
+            group = data.activeGroup,
+            cycleId = cycle.id,
+            targetDateEpochDay = targetEpochDay,
+            entriesToWrite = yesterdayEntries,
+            memberNamesById = memberNamesById,
+            actorName = actorName,
+          )
+          .onSuccess {
+            _lastSyncedMillis.value = System.currentTimeMillis()
+            _snackbarMessage.value = "Copied previous day's meals"
+          }
+          .onFailure { err ->
+            if (err.isRetryableSyncFailure()) {
+              yesterdayEntries.forEach { src ->
+                pendingStore.enqueueMeal(
+                  UpsertMealOp(
+                    groupId = data.activeGroup.id,
+                    cycleId = cycle.id,
+                    memberId = src.memberId,
+                    dateEpochDay = targetEpochDay,
+                    lunch = src.lunch.coerceIn(0.0, 20.0),
+                    dinner = src.dinner.coerceIn(0.0, 20.0),
+                    guestMeals = src.guestMeals.coerceIn(0.0, 50.0),
+                    targetMemberName = memberNamesById[src.memberId].orEmpty(),
+                    actorName = actorName,
+                    lastError = formatFirestoreActionError(err, "Copy meals"),
+                  )
+                )
+              }
+            }
+            _snackbarMessage.value = formatFirestoreActionError(err, "Copy meals")
+          }
+      } finally {
+        _isBusy.value = false
+      }
     }
   }
 
   fun markStandardMealsForActiveMembers(targetEpochDay: Long) {
     if (_isBusy.value) return
-    val data = (uiState.value as? MessUiState.Ready)?.data ?: return
-    val cycle = data.activeCycle ?: return
-    if (cycle.status == CycleStatus.CLOSED.name) {
-      _snackbarMessage.value = "Closed cycles cannot be edited."
-      return
-    }
-    if (!canCurrentUserEdit(data)) {
-      _snackbarMessage.value = "You don't have permission to edit meals and expenses."
-      return
-    }
+    val (data, cycle) = requireEditableContext() ?: return
     val activeMembers = data.members.filter { it.isActive }
-    if (activeMembers.isEmpty()) return
+    if (activeMembers.isEmpty()) {
+      _snackbarMessage.value = "No active members in this mess."
+      return
+    }
     val entries =
       activeMembers.map { member ->
         MealEntry(
@@ -934,20 +1270,65 @@ class MessViewModel(
       }
     val memberNamesById = data.members.associate { it.id to it.name }
     val actorName = currentActorName(data.members)
-    viewModelScope.launch {
-      _isBusy.value = true
-      repository
-        .applyDayPresetToMembers(
-          group = data.activeGroup,
-          cycleId = cycle.id,
-          targetDateEpochDay = targetEpochDay,
-          entriesToWrite = entries,
-          memberNamesById = memberNamesById,
-          actorName = actorName,
+    if (!connectivityProvider.isOnlineNow()) {
+      entries.forEach { entry ->
+        pendingStore.enqueueMeal(
+          UpsertMealOp(
+            groupId = data.activeGroup.id,
+            cycleId = cycle.id,
+            memberId = entry.memberId,
+            dateEpochDay = targetEpochDay,
+            lunch = 1.0,
+            dinner = 1.0,
+            guestMeals = 0.0,
+            targetMemberName = memberNamesById[entry.memberId].orEmpty(),
+            actorName = actorName,
+          )
         )
-        .onSuccess { _snackbarMessage.value = "Marked L+D for active members" }
-        .onFailure { err -> _snackbarMessage.value = err.localizedMessage ?: "Preset update failed." }
-      _isBusy.value = false
+      }
+      _snackbarMessage.value = "Offline — marked L+D locally. Tap Sync when online."
+      return
+    }
+    viewModelScope.launch {
+      try {
+        _isBusy.value = true
+        repository
+          .applyDayPresetToMembers(
+            group = data.activeGroup,
+            cycleId = cycle.id,
+            targetDateEpochDay = targetEpochDay,
+            entriesToWrite = entries,
+            memberNamesById = memberNamesById,
+            actorName = actorName,
+          )
+          .onSuccess {
+            _lastSyncedMillis.value = System.currentTimeMillis()
+            _snackbarMessage.value = "Marked L+D for active members"
+          }
+          .onFailure { err ->
+            if (err.isRetryableSyncFailure()) {
+              entries.forEach { entry ->
+                pendingStore.enqueueMeal(
+                  UpsertMealOp(
+                    groupId = data.activeGroup.id,
+                    cycleId = cycle.id,
+                    memberId = entry.memberId,
+                    dateEpochDay = targetEpochDay,
+                    lunch = 1.0,
+                    dinner = 1.0,
+                    guestMeals = 0.0,
+                    targetMemberName = memberNamesById[entry.memberId].orEmpty(),
+                    actorName = actorName,
+                    lastError = formatFirestoreActionError(err, "Mark standard meals"),
+                  )
+                )
+              }
+            }
+            _snackbarMessage.value = formatFirestoreActionError(err, "Mark standard meals")
+          }
+      } finally {
+        _isBusy.value = false
+      }
     }
   }
 
@@ -966,36 +1347,73 @@ class MessViewModel(
     paidByMemberId: String,
     dateEpochDay: Long,
   ) {
-    val data = (uiState.value as? MessUiState.Ready)?.data ?: return
-    val cycle = data.activeCycle ?: return
-    if (cycle.status == CycleStatus.CLOSED.name) {
-      _snackbarMessage.value = "Closed cycles are locked. Start a new cycle to add entries."
+    val (data, cycle) = requireEditableContext() ?: return
+    val cleanTitle = title.trim().take(100)
+    if (cleanTitle.isEmpty()) {
+      _snackbarMessage.value = "Description cannot be empty."
       return
     }
-    if (!canCurrentUserEdit(data)) {
-      _snackbarMessage.value = "You don't have permission to edit meals and expenses."
+    if (amount <= 0.0 || amount > 10_000_000.0) {
+      _snackbarMessage.value = "Amount must be greater than zero."
       return
     }
     val actorName = currentActorName(data.members)
     val payerLabel = resolvePayerLabel(data.members, paidByMemberId)
+    val op =
+      AddTransactionOp(
+        groupId = data.activeGroup.id,
+        cycleId = cycle.id,
+        typeName = type.name,
+        title = cleanTitle,
+        notes = notes.trim().take(300),
+        amount = amount,
+        paidByMemberId = paidByMemberId,
+        dateEpochDay = dateEpochDay,
+        actorName = actorName,
+        targetMemberName = payerLabel,
+      )
+    pendingStore.enqueueTransaction(op)
+
+    if (!connectivityProvider.isOnlineNow()) {
+      _snackbarMessage.value = "Offline — saved ${type.label} locally. Tap Sync when online."
+      return
+    }
+
     viewModelScope.launch {
-      _isBusy.value = true
-      repository
-        .addTransaction(
-          group = data.activeGroup,
-          cycleId = cycle.id,
-          type = type,
-          title = title,
-          notes = notes,
-          amount = amount,
-          paidByMemberId = paidByMemberId,
-          dateEpochDay = dateEpochDay,
-          actorName = actorName,
-          targetMemberName = payerLabel,
-        )
-        .onSuccess { _snackbarMessage.value = "${type.label} recorded" }
-        .onFailure { err -> _snackbarMessage.value = err.localizedMessage ?: "Save failed." }
-      _isBusy.value = false
+      try {
+        _isBusy.value = true
+        repository
+          .addTransaction(
+            group = data.activeGroup,
+            cycleId = cycle.id,
+            type = type,
+            title = cleanTitle,
+            notes = op.notes,
+            amount = amount,
+            paidByMemberId = paidByMemberId,
+            dateEpochDay = dateEpochDay,
+            actorName = actorName,
+            targetMemberName = payerLabel,
+            expectedUid = currentUserId,
+            txId = op.txId(),
+            activityLogId = op.logId(),
+          )
+          .onSuccess {
+            pendingStore.removeIfMatching(op.operationId)
+            _lastSyncedMillis.value = System.currentTimeMillis()
+            _snackbarMessage.value = "${type.label} recorded"
+          }
+          .onFailure { err ->
+            val detail = formatFirestoreActionError(err, "Save ${type.label}")
+            val status =
+              if (err.isRetryableSyncFailure()) SyncOperationStatus.PENDING
+              else SyncOperationStatus.FAILED
+            pendingStore.updateStatus(op.operationId, status, detail)
+            _snackbarMessage.value = detail
+          }
+      } finally {
+        _isBusy.value = false
+      }
     }
   }
 
@@ -1005,39 +1423,69 @@ class MessViewModel(
     paidByMemberId: String,
     dateEpochDay: Long,
   ) {
-    val data = (uiState.value as? MessUiState.Ready)?.data ?: return
-    val cycle = data.activeCycle ?: return
-    if (cycle.status == CycleStatus.CLOSED.name) {
-      _snackbarMessage.value = "Closed cycles are locked. Start a new cycle to add entries."
+    val (data, cycle) = requireEditableContext() ?: return
+    val validItems =
+      items
+        .map { it.copy(title = it.title.trim().take(100)) }
+        .filter { it.title.isNotEmpty() && it.amount > 0.0 && it.amount <= 10_000_000.0 }
+    if (validItems.isEmpty()) {
+      _snackbarMessage.value = "Add at least one bazaar item with an amount."
       return
     }
-    if (items.isEmpty()) return
-    val total = items.sumOf { it.amount }
-    if (!canCurrentUserEdit(data)) {
-      _snackbarMessage.value = "You don't have permission to edit meals and expenses."
-      return
-    }
+    val total = validItems.sumOf { it.amount }
     val actorName = currentActorName(data.members)
     val payerLabel = resolvePayerLabel(data.members, paidByMemberId)
+    val op =
+      AddBulkBazaarOp(
+        groupId = data.activeGroup.id,
+        cycleId = cycle.id,
+        items = validItems,
+        sharedNotes = sharedNotes.trim().take(300),
+        paidByMemberId = paidByMemberId,
+        dateEpochDay = dateEpochDay,
+        actorName = actorName,
+        targetMemberName = payerLabel,
+      )
+    pendingStore.enqueueBulkBazaar(op)
+
+    if (!connectivityProvider.isOnlineNow()) {
+      _snackbarMessage.value = "Offline — saved ${validItems.size} bazaar item(s) locally. Tap Sync when online."
+      return
+    }
+
     viewModelScope.launch {
-      _isBusy.value = true
-      repository
-        .addBulkBazaarTransactions(
-          group = data.activeGroup,
-          cycleId = cycle.id,
-          items = items,
-          sharedNotes = sharedNotes,
-          paidByMemberId = paidByMemberId,
-          dateEpochDay = dateEpochDay,
-          actorName = actorName,
-          targetMemberName = payerLabel,
-        )
-        .onSuccess { count ->
-          val formatted = MessCalculator.formatAmount(total, data.activeGroup.currencySymbol)
-          _snackbarMessage.value = "Saved $count bazaar items ($formatted)"
-        }
-        .onFailure { err -> _snackbarMessage.value = err.localizedMessage ?: "Bulk save failed." }
-      _isBusy.value = false
+      try {
+        _isBusy.value = true
+        repository
+          .addBulkBazaarTransactions(
+            group = data.activeGroup,
+            cycleId = cycle.id,
+            items = validItems,
+            sharedNotes = op.sharedNotes,
+            paidByMemberId = paidByMemberId,
+            dateEpochDay = dateEpochDay,
+            actorName = actorName,
+            targetMemberName = payerLabel,
+            expectedUid = currentUserId,
+            opIdPrefix = op.operationId,
+          )
+          .onSuccess { count ->
+            pendingStore.removeIfMatching(op.operationId)
+            _lastSyncedMillis.value = System.currentTimeMillis()
+            val formatted = MessCalculator.formatAmount(total, data.activeGroup.currencySymbol)
+            _snackbarMessage.value = "Saved $count bazaar items ($formatted)"
+          }
+          .onFailure { err ->
+            val detail = formatFirestoreActionError(err, "Bulk Bazaar save")
+            val status =
+              if (err.isRetryableSyncFailure()) SyncOperationStatus.PENDING
+              else SyncOperationStatus.FAILED
+            pendingStore.updateStatus(op.operationId, status, detail)
+            _snackbarMessage.value = detail
+          }
+      } finally {
+        _isBusy.value = false
+      }
     }
   }
 

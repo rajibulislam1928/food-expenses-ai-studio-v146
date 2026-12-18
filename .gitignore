@@ -20,3 +20,4 @@ debug.keystore
 *.keystore
 my-upload-key.jks
 *-debug.log
+dist/

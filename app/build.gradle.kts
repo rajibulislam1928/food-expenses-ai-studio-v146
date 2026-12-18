@@ -17,8 +17,8 @@ android {
     applicationId = "com.aistudio.messexpense.kmrxqp"
     minSdk = 24
     targetSdk = 36
-    versionCode = 64
-    versionName = "1.4.24"
+    versionCode = 65
+    versionName = "1.4.25"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

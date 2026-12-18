@@ -10,6 +10,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextReplacement
+import com.example.ui.SyncStatusUi
 import com.example.ui.theme.MessExpenseTheme
 import com.example.update.AppUpdateReleaseInfo
 import com.example.update.AppUpdateUiState
@@ -110,5 +111,37 @@ class ProfileScreenTest {
     composeRule.onNodeWithTag("profile_sign_out_button").performScrollTo().performClick()
     assertEquals(1, signOutCalls)
     assertTrue(pickPhotoCalls > 0)
+  }
+
+  @Test
+  fun profileScreen_syncPillReflectsOfflineQueuedAndErrorStates() {
+    composeRule.setContent {
+      MessExpenseTheme {
+        ProfileScreen(
+          displayName = "Member A",
+          email = "a@test.com",
+          photoBase64 = "",
+          isGoogleLinked = true,
+          canUpdatePhoto = true,
+          isBusy = false,
+          currentVersionName = "1.4.25",
+          appUpdateState = AppUpdateUiState.Idle,
+          lastSyncedMillis = 1_700_000_000_000L,
+          onNavigateBack = {},
+          onPickPhoto = {},
+          onRemovePhoto = {},
+          onSaveName = {},
+          onSignInOrSwitchGoogle = {},
+          onCheckForUpdates = {},
+          onDownloadAndInstallUpdate = {},
+          onInstallReadyApk = { _, _ -> },
+          onOpenReleasePage = {},
+          onSignOut = {},
+          syncStatus = SyncStatusUi(isOnline = false, pendingCount = 2),
+        )
+      }
+    }
+
+    composeRule.onAllNodesWithText("Offline · 2 queued").assertCountEquals(1)
   }
 }

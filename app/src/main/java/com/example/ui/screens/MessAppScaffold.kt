@@ -27,7 +27,9 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.Dashboard
+import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.GroupAdd
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.ReceiptLong
@@ -102,6 +104,7 @@ import com.example.ui.MessDashboardData
 import com.example.ui.MessTab
 import com.example.ui.MessUiState
 import com.example.ui.MessViewModel
+import com.example.ui.SyncStatusUi
 import com.example.ui.theme.LiquidGlassBackdrop
 import com.example.ui.theme.LiquidGlassBottomNavBar
 import com.example.ui.theme.LiquidGlassCard
@@ -126,6 +129,7 @@ fun MessAppScaffold(
   val txFilter by viewModel.txFilter.collectAsStateWithLifecycle()
   val isBusy by viewModel.isBusy.collectAsStateWithLifecycle()
   val lastSyncedMillis by viewModel.lastSyncedMillis.collectAsStateWithLifecycle()
+  val syncStatus by viewModel.syncStatusState.collectAsStateWithLifecycle()
   val snackbarMessage by viewModel.snackbarMessage.collectAsStateWithLifecycle()
   val liveUserProfile by viewModel.liveUserProfile.collectAsStateWithLifecycle()
   val appUpdateState by viewModel.appUpdateState.collectAsStateWithLifecycle()
@@ -197,6 +201,7 @@ fun MessAppScaffold(
             showProfilePage = false
             onSignOut()
           },
+          syncStatus = syncStatus,
         )
         SnackbarHost(
           hostState = snackbarHostState,
@@ -318,6 +323,7 @@ fun MessAppScaffold(
           selectedDateEpochDay = selectedDateEpochDay,
           txFilter = txFilter,
           isBusy = isBusy,
+          syncStatus = syncStatus,
           lastSyncedMillis = lastSyncedMillis,
           userDisplayName = resolvedDisplayName,
           userEmail = resolvedEmail,
@@ -347,6 +353,7 @@ private fun MessDashboardContent(
   selectedDateEpochDay: Long,
   txFilter: com.example.ui.TxFilter,
   isBusy: Boolean,
+  syncStatus: SyncStatusUi,
   lastSyncedMillis: Long,
   userDisplayName: String,
   userEmail: String,
@@ -622,7 +629,82 @@ private fun MessDashboardContent(
               }
             }
           }
-          if (isBusy) {
+          if (syncStatus.hasAttentionNeeded) {
+            val isError = syncStatus.failedCount > 0
+            val tintColor =
+              when {
+                isError -> MaterialTheme.colorScheme.error
+                !syncStatus.isOnline -> MaterialTheme.colorScheme.tertiary
+                else -> MaterialTheme.colorScheme.primary
+              }
+            val bannerMessage =
+              when {
+                isError ->
+                  syncStatus.latestError
+                    ?: "${syncStatus.failedCount} item(s) failed to sync. Tap Sync to retry."
+                syncStatus.isSyncing -> "Syncing ${syncStatus.totalQueuedCount} queued change(s)…"
+                !syncStatus.isOnline && syncStatus.pendingCount > 0 ->
+                  "Offline — ${syncStatus.pendingCount} local item(s) saved & queued to sync"
+                !syncStatus.isOnline ->
+                  "Offline — new meals & expenses save locally and queue for sync"
+                else ->
+                  syncStatus.latestError?.let { "$it (${syncStatus.pendingCount} queued)" }
+                    ?: "${syncStatus.pendingCount} item(s) waiting to sync"
+              }
+            Row(
+              modifier =
+                Modifier
+                  .fillMaxWidth()
+                  .padding(horizontal = 16.dp, vertical = 6.dp)
+                  .testTag("sync_status_banner"),
+              horizontalArrangement = Arrangement.SpaceBetween,
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              LiquidGlassPill(
+                tint = tintColor,
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                modifier = Modifier.weight(1f),
+              ) {
+                Icon(
+                  imageVector =
+                    when {
+                      isError -> Icons.Filled.ErrorOutline
+                      !syncStatus.isOnline -> Icons.Filled.CloudOff
+                      else -> Icons.Filled.Sync
+                    },
+                  contentDescription = null,
+                  tint = tintColor,
+                  modifier = Modifier.size(16.dp),
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                  text = bannerMessage,
+                  style = MaterialTheme.typography.labelMedium,
+                  color = MaterialTheme.colorScheme.onSurface,
+                  maxLines = 2,
+                  overflow = TextOverflow.Ellipsis,
+                  modifier = Modifier.weight(1f, fill = false),
+                )
+              }
+              Spacer(modifier = Modifier.width(6.dp))
+              TextButton(
+                onClick = { viewModel.triggerManualSync() },
+                enabled = !syncStatus.isSyncing,
+                modifier = Modifier.testTag("sync_banner_retry_button"),
+              ) {
+                Text(if (isError) "Retry" else "Sync")
+              }
+              if (isError) {
+                TextButton(
+                  onClick = { viewModel.dismissFailedSyncItems() },
+                  modifier = Modifier.testTag("sync_banner_dismiss_button"),
+                ) {
+                  Text("Dismiss")
+                }
+              }
+            }
+          }
+          if (isBusy || syncStatus.isSyncing) {
             LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
           }
         }

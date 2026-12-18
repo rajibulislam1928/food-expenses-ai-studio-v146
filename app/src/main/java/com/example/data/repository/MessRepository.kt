@@ -44,6 +44,7 @@ import java.time.format.DateTimeFormatter
 import java.time.temporal.TemporalAdjusters
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -55,11 +56,13 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 
 class MessRepository(
   private val db: FirebaseFirestore,
   private val auth: FirebaseAuth = Firebase.auth,
-) {
+) : MessRepositoryApi {
   constructor(context: Context) : this(
     FirebaseFirestore.getInstance(
       context.applicationContext.getString(R.string.firestore_database_id)
@@ -74,7 +77,10 @@ class MessRepository(
    * offline. If the row is absent from cache, only a server read can prove that it is safe to
    * create; an offline cache miss must not be mistaken for a new row and overwrite remote data.
    */
-  internal suspend fun readMealDocumentForEdit(docRef: DocumentReference): DocumentSnapshot {
+  internal suspend fun readMealDocumentForEdit(
+    docRef: DocumentReference,
+    serverTimeoutMs: Long = DEFAULT_WRITE_TIMEOUT_MS,
+  ): DocumentSnapshot {
     val cached =
       try {
         docRef.get(Source.CACHE).await()
@@ -88,7 +94,14 @@ class MessRepository(
     if (cached?.exists() == true) return cached
 
     return try {
-      docRef.get(Source.SERVER).await()
+      withTimeout(serverTimeoutMs) {
+        docRef.get(Source.SERVER).await()
+      }
+    } catch (e: TimeoutCancellationException) {
+      throw IllegalStateException(
+        "UNAVAILABLE: This meal isn't in the offline cache. Reconnect to confirm its current value before editing; no changes were saved.",
+        e,
+      )
     } catch (e: CancellationException) {
       throw e
     } catch (e: Exception) {
@@ -107,7 +120,7 @@ class MessRepository(
       }
       if (isOffline) {
         throw IllegalStateException(
-          "This meal isn't in the offline cache. Reconnect to confirm its current value before editing; no changes were saved.",
+          "UNAVAILABLE: This meal isn't in the offline cache. Reconnect to confirm its current value before editing; no changes were saved.",
           e,
         )
       }
@@ -115,11 +128,50 @@ class MessRepository(
     }
   }
 
-  private fun requireUserId(): String =
-    auth.currentUser?.uid
-      ?: throw IllegalStateException("User must be signed in with Google before accessing Firestore.")
+  private fun requireUserId(expectedUid: String? = null): String {
+    val user =
+      auth.currentUser
+        ?: throw IllegalStateException("Unauthenticated: sign in before accessing Firestore.")
+    if (user.isAnonymous) {
+      throw IllegalStateException("Unauthenticated: anonymous sessions cannot write to shared ledgers.")
+    }
+    if (!expectedUid.isNullOrBlank() && user.uid != expectedUid) {
+      throw IllegalStateException("Unauthenticated: signed-in account changed. Please sign in again.")
+    }
+    return user.uid
+  }
 
-  fun observeUserProfile(uid: String): Flow<UserProfile?> = flow {
+  override suspend fun wakeNetworkAndRefreshAuth(expectedUid: String?): Result<Unit> = runCatching {
+    requireUserId(expectedUid)
+    runCatching {
+      withTimeout(4_000L) {
+        auth.currentUser?.getIdToken(false)?.await()
+      }
+    }.onFailure { if (it is CancellationException && it !is TimeoutCancellationException) throw it }
+    runCatching {
+      withTimeout(2_500L) {
+        db.enableNetwork().await()
+      }
+    }.onFailure { if (it is CancellationException && it !is TimeoutCancellationException) throw it }
+    Unit
+  }
+
+  private suspend fun resolveFreshMemberUids(group: MessGroup): List<String>? =
+    runCatching {
+      withTimeout(4_000L) {
+        db.collection("messGroups").document(group.id).get(Source.SERVER).await()
+          .toObject(MessGroup::class.java)
+          ?.memberUids
+          ?.takeIf { it.isNotEmpty() }
+      }
+    }.onFailure { if (it is CancellationException && it !is TimeoutCancellationException) throw it }.getOrNull()
+
+  private suspend fun serverDocExists(docRef: DocumentReference): Boolean =
+    runCatching {
+      withTimeout(3_000L) { docRef.get(Source.SERVER).await().exists() }
+    }.onFailure { if (it is CancellationException && it !is TimeoutCancellationException) throw it }.getOrDefault(false)
+
+  override fun observeUserProfile(uid: String): Flow<UserProfile?> = flow {
     val docRef = db.collection("users").document(uid)
     emitAll(
       docRef
@@ -141,7 +193,7 @@ class MessRepository(
     )
   }
 
-  suspend fun ensureUserProfile(
+  override suspend fun ensureUserProfile(
     displayName: String,
     email: String,
   ): Result<Unit> = runCatching {
@@ -181,7 +233,7 @@ class MessRepository(
     }
   }
 
-  suspend fun setActiveGroupId(groupId: String): Result<Unit> = runCatching {
+  override suspend fun setActiveGroupId(groupId: String): Result<Unit> = runCatching {
     val uid = requireUserId()
     if (groupId.isNotBlank()) {
       val groupSnap = db.collection("messGroups").document(groupId).get().await()
@@ -201,7 +253,7 @@ class MessRepository(
     }
   }
 
-  fun observeUserGroups(uid: String): Flow<List<MessGroup>> = flow {
+  override fun observeUserGroups(uid: String): Flow<List<MessGroup>> = flow {
     val path = "messGroups"
     emitAll(
       db.collection(path)
@@ -220,7 +272,7 @@ class MessRepository(
     )
   }
 
-  fun observeGroupCycles(groupId: String, uid: String): Flow<List<MessCycle>> = flow {
+  override fun observeGroupCycles(groupId: String, uid: String): Flow<List<MessCycle>> = flow {
     val path = "messGroups/$groupId/cycles"
     emitAll(
       db.collection("messGroups")
@@ -242,7 +294,7 @@ class MessRepository(
     )
   }
 
-  fun observeGroupMembers(groupId: String, uid: String): Flow<List<MessMember>> = flow {
+  override fun observeGroupMembers(groupId: String, uid: String): Flow<List<MessMember>> = flow {
     val path = "messGroups/$groupId/members"
     emitAll(
       db.collection("messGroups")
@@ -264,7 +316,7 @@ class MessRepository(
     )
   }
 
-  fun observeGroupMealEntries(groupId: String, uid: String): Flow<List<MealEntry>> = flow {
+  override fun observeGroupMealEntries(groupId: String, uid: String): Flow<List<MealEntry>> = flow {
     val path = "messGroups/$groupId/mealEntries"
     emitAll(
       db.collection("messGroups")
@@ -284,7 +336,7 @@ class MessRepository(
     )
   }
 
-  fun observeGroupTransactions(groupId: String, uid: String): Flow<List<MessTransaction>> = flow {
+  override fun observeGroupTransactions(groupId: String, uid: String): Flow<List<MessTransaction>> = flow {
     val path = "messGroups/$groupId/transactions"
     emitAll(
       db.collection("messGroups")
@@ -306,7 +358,7 @@ class MessRepository(
     )
   }
 
-  fun observeGroupActivityLogs(groupId: String, uid: String): Flow<List<MessActivityLog>> = flow {
+  override fun observeGroupActivityLogs(groupId: String, uid: String): Flow<List<MessActivityLog>> = flow {
     val path = "messGroups/$groupId/activityLogs"
     emitAll(
       db.collection("messGroups")
@@ -376,10 +428,11 @@ class MessRepository(
       }
     }
 
-  suspend fun syncFromServer(activeGroupId: String?): Result<Unit> = runCatching {
-    val uid = requireUserId()
-    val userSnap = db.collection("users").document(uid).get(Source.SERVER).await()
-    val groupsSnap = db.collection("messGroups").whereArrayContains("memberUids", uid).get(Source.SERVER).await()
+  override suspend fun syncFromServer(activeGroupId: String?, expectedUid: String?): Result<Unit> = runCatching {
+    val uid = requireUserId(expectedUid)
+    wakeNetworkAndRefreshAuth(expectedUid = uid)
+    val userSnap = withTimeout(DEFAULT_WRITE_TIMEOUT_MS) { db.collection("users").document(uid).get(Source.SERVER).await() }
+    val groupsSnap = withTimeout(DEFAULT_WRITE_TIMEOUT_MS) { db.collection("messGroups").whereArrayContains("memberUids", uid).get(Source.SERVER).await() }
     val profileActiveId = userSnap.getString("activeGroupId")?.trim().orEmpty()
     val groupIds = groupsSnap.documents.map { it.id }.toSet()
     val targetGroupId =
@@ -389,19 +442,30 @@ class MessRepository(
 
     if (!targetGroupId.isNullOrBlank()) {
       val groupRef = db.collection("messGroups").document(targetGroupId)
-      coroutineScope {
-        listOf("cycles", "members", "mealEntries", "transactions", "activityLogs")
-          .map { sub -> async { groupRef.collection(sub).get(Source.SERVER).await() } }
-          .awaitAll()
+      withTimeout(DEFAULT_WRITE_TIMEOUT_MS) {
+        coroutineScope {
+          listOf("cycles", "members", "mealEntries", "transactions", "activityLogs")
+            .map { sub -> async { groupRef.collection(sub).get(Source.SERVER).await() } }
+            .awaitAll()
+        }
       }
     }
   }.onFailure { err ->
-    if (err !is CancellationException) {
+    if (err !is CancellationException || err is TimeoutCancellationException) {
       handleFirestoreError(err, OperationType.LIST, activeGroupId?.let { "messGroups/$it/sync" } ?: "messGroups")
     }
   }
 
-  suspend fun createMessGroup(
+  override suspend fun fetchUserGroupsFromServer(expectedUid: String?): List<MessGroup> {
+    val uid = requireUserId(expectedUid)
+    val snap =
+      withTimeout(DEFAULT_WRITE_TIMEOUT_MS) {
+        db.collection("messGroups").whereArrayContains("memberUids", uid).get(Source.SERVER).await()
+      }
+    return snap.toObjects(MessGroup::class.java, ServerTimestampBehavior.ESTIMATE)
+  }
+
+  override suspend fun createMessGroup(
     name: String,
     currencySymbol: String,
     cycleMode: CycleMode,
@@ -531,7 +595,7 @@ class MessRepository(
     }
   }
 
-  suspend fun joinMessGroupByInviteCode(
+  override suspend fun joinMessGroupByInviteCode(
     rawInviteCode: String,
     memberDisplayName: String,
   ): Result<String> = runCatching {
@@ -650,7 +714,7 @@ class MessRepository(
     }
   }
 
-  suspend fun propagateMemberUidsIfNeeded(
+  override suspend fun propagateMemberUidsIfNeeded(
     group: MessGroup,
     cycles: List<MessCycle>,
     members: List<MessMember>,
@@ -711,10 +775,10 @@ class MessRepository(
     }
   }
 
-  suspend fun addMember(
+  override suspend fun addMember(
     group: MessGroup,
     name: String,
-    role: MemberRole = MemberRole.MEMBER,
+    role: MemberRole,
   ): Result<String> = runCatching {
     val uid = requireUserId()
     val groupRef = db.collection("messGroups").document(group.id)
@@ -748,7 +812,7 @@ class MessRepository(
     }
   }
 
-  suspend fun updateMyProfileName(
+  override suspend fun updateMyProfileName(
     groupId: String?,
     member: MessMember?,
     newName: String,
@@ -931,7 +995,7 @@ class MessRepository(
     }.onFailure { if (it is CancellationException) throw it }
   }
 
-  suspend fun updateMyMemberPhoto(
+  override suspend fun updateMyMemberPhoto(
     groupId: String,
     member: MessMember,
     avatarBase64: String?,
@@ -959,7 +1023,7 @@ class MessRepository(
     }
   }
 
-  suspend fun updateMemberEditPermission(
+  override suspend fun updateMemberEditPermission(
     group: MessGroup,
     member: MessMember,
     canEdit: Boolean,
@@ -990,7 +1054,7 @@ class MessRepository(
     batch.commit().await()
   }
 
-  suspend fun updateMemberActive(
+  override suspend fun updateMemberActive(
     groupId: String,
     member: MessMember,
     isActive: Boolean,
@@ -1016,7 +1080,7 @@ class MessRepository(
   }
 
   /** Permanently deletes one member and only records directly attributable to that member. */
-  suspend fun permanentlyDeleteMember(group: MessGroup, member: MessMember): Result<Int> = runCatching {
+  override suspend fun permanentlyDeleteMember(group: MessGroup, member: MessMember): Result<Int> = runCatching {
     val uid = requireUserId()
     val groupRef = db.collection("messGroups").document(group.id)
     val liveGroup = groupRef.get(Source.SERVER).await().toObject(MessGroup::class.java)
@@ -1113,7 +1177,7 @@ class MessRepository(
   }
 
   /** Removes a member from current use while retaining their row and historical attribution. */
-  suspend fun removeMember(group: MessGroup, member: MessMember): Result<Unit> = runCatching {
+  override suspend fun removeMember(group: MessGroup, member: MessMember): Result<Unit> = runCatching {
     val uid = requireUserId()
     val groupRef = db.collection("messGroups").document(group.id)
     val liveGroup = groupRef.get(Source.SERVER).await().toObject(MessGroup::class.java)
@@ -1191,7 +1255,7 @@ class MessRepository(
   }
 
   /** Rotates the group's 6-character invite code and invalidates the old invite lookup. */
-  suspend fun regenerateInviteCode(group: MessGroup): Result<String> = runCatching {
+  override suspend fun regenerateInviteCode(group: MessGroup): Result<String> = runCatching {
     val uid = requireUserId()
     val groupRef = db.collection("messGroups").document(group.id)
     val liveGroup = groupRef.get(Source.SERVER).await().toObject(MessGroup::class.java)
@@ -1272,7 +1336,7 @@ class MessRepository(
       "createdAt" to FieldValue.serverTimestamp(),
     )
 
-  suspend fun upsertMealEntry(
+  override suspend fun upsertMealEntry(
     group: MessGroup,
     cycleId: String,
     memberId: String,
@@ -1280,14 +1344,19 @@ class MessRepository(
     lunch: Double,
     dinner: Double,
     guestMeals: Double,
-    targetMemberName: String = "",
-    actorName: String = "",
+    targetMemberName: String,
+    actorName: String,
+    expectedUid: String?,
+    activityLogId: String?,
+    checkIfLogExistsOnServer: Boolean,
+    serverTimeoutMs: Long,
   ): Result<Unit> = runCatching {
-    val uid = requireUserId()
+    val uid = requireUserId(expectedUid)
     val entryId = "${cycleId}_${dateEpochDay}_${memberId}"
     val groupRef = db.collection("messGroups").document(group.id)
     val docRef = groupRef.collection("mealEntries").document(entryId)
-    val logRef = groupRef.collection("activityLogs").document()
+    val logsCol = groupRef.collection("activityLogs")
+    val cleanLogId = activityLogId?.trim()?.takeIf { it.isNotEmpty() }
 
     val safeL = lunch.coerceIn(0.0, 20.0)
     val safeD = dinner.coerceIn(0.0, 20.0)
@@ -1295,83 +1364,107 @@ class MessRepository(
 
     try {
       mealWriteMutex.withLock {
-        val existing = readMealDocumentForEdit(docRef)
-        val batch = db.batch()
+        val existing = readMealDocumentForEdit(docRef, serverTimeoutMs = serverTimeoutMs)
         val cleanTarget = targetMemberName.trim().take(80)
         val mealTitle = if (cleanTarget.isNotBlank()) "Meals for $cleanTarget" else "Meal Entry"
 
-        if (!existing.exists()) {
-          val payload =
-            mapOf(
-              "groupId" to group.id,
-              "cycleId" to cycleId,
-              "memberUids" to group.memberUids,
-              "memberId" to memberId,
-              "dateEpochDay" to dateEpochDay,
-              "lunch" to safeL,
-              "dinner" to safeD,
-              "guestMeals" to safeG,
-              "updatedByUid" to uid,
-              "createdAt" to FieldValue.serverTimestamp(),
-              "updatedAt" to FieldValue.serverTimestamp(),
-            )
-          batch.set(docRef, payload)
-          batch.set(
-            logRef,
-            buildActivityLogPayload(
-              groupId = group.id,
-              cycleId = cycleId,
-              memberUids = group.memberUids,
-              category = ActivityCategory.MEAL,
-              action = ActivityAction.ADDED,
-              actorUid = uid,
-              actorName = actorName,
-              targetMemberName = cleanTarget,
-              title = mealTitle,
-              changeDetail = MessCalculator.formatMealValuesSummary(safeL, safeD, safeG),
-              dateEpochDay = dateEpochDay,
-            ),
-          )
-        } else {
-          val prevL = existing.getDouble("lunch") ?: 0.0
-          val prevD = existing.getDouble("dinner") ?: 0.0
-          val prevG = existing.getDouble("guestMeals") ?: 0.0
-          val changed =
-            kotlin.math.abs(prevL - safeL) > 0.001 ||
-              kotlin.math.abs(prevD - safeD) > 0.001 ||
-              kotlin.math.abs(prevG - safeG) > 0.001
+        suspend fun commitWithMemberUids(targetMemberUids: List<String>, checkExistingLog: Boolean) {
+          val logRef = if (cleanLogId != null) logsCol.document(cleanLogId) else logsCol.document()
+          val skipLog = checkExistingLog && cleanLogId != null && serverDocExists(logRef)
+          val batch = db.batch()
+          if (!existing.exists()) {
+            val payload =
+              mapOf(
+                "groupId" to group.id,
+                "cycleId" to cycleId,
+                "memberUids" to targetMemberUids,
+                "memberId" to memberId,
+                "dateEpochDay" to dateEpochDay,
+                "lunch" to safeL,
+                "dinner" to safeD,
+                "guestMeals" to safeG,
+                "updatedByUid" to uid,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp(),
+              )
+            batch.set(docRef, payload)
+            if (!skipLog) {
+              batch.set(
+                logRef,
+                buildActivityLogPayload(
+                  groupId = group.id,
+                  cycleId = cycleId,
+                  memberUids = targetMemberUids,
+                  category = ActivityCategory.MEAL,
+                  action = ActivityAction.ADDED,
+                  actorUid = uid,
+                  actorName = actorName,
+                  targetMemberName = cleanTarget,
+                  title = mealTitle,
+                  changeDetail = MessCalculator.formatMealValuesSummary(safeL, safeD, safeG),
+                  dateEpochDay = dateEpochDay,
+                ),
+              )
+            }
+          } else {
+            val prevL = existing.getDouble("lunch") ?: 0.0
+            val prevD = existing.getDouble("dinner") ?: 0.0
+            val prevG = existing.getDouble("guestMeals") ?: 0.0
+            val changed =
+              kotlin.math.abs(prevL - safeL) > 0.001 ||
+                kotlin.math.abs(prevD - safeD) > 0.001 ||
+                kotlin.math.abs(prevG - safeG) > 0.001
 
-          batch.update(
-            docRef,
-            mapOf(
-              "lunch" to safeL,
-              "dinner" to safeD,
-              "guestMeals" to safeG,
-              "updatedByUid" to uid,
-              "memberUids" to group.memberUids,
-              "updatedAt" to FieldValue.serverTimestamp(),
-            ),
-          )
-          if (changed) {
-            batch.set(
-              logRef,
-              buildActivityLogPayload(
-                groupId = group.id,
-                cycleId = cycleId,
-                memberUids = group.memberUids,
-                category = ActivityCategory.MEAL,
-                action = ActivityAction.UPDATED,
-                actorUid = uid,
-                actorName = actorName,
-                targetMemberName = cleanTarget,
-                title = mealTitle,
-                changeDetail = MessCalculator.formatMealDiff(prevL, prevD, prevG, safeL, safeD, safeG),
-                dateEpochDay = dateEpochDay,
+            batch.update(
+              docRef,
+              mapOf(
+                "lunch" to safeL,
+                "dinner" to safeD,
+                "guestMeals" to safeG,
+                "updatedByUid" to uid,
+                "memberUids" to targetMemberUids,
+                "updatedAt" to FieldValue.serverTimestamp(),
               ),
             )
+            if (changed && !skipLog) {
+              batch.set(
+                logRef,
+                buildActivityLogPayload(
+                  groupId = group.id,
+                  cycleId = cycleId,
+                  memberUids = targetMemberUids,
+                  category = ActivityCategory.MEAL,
+                  action = ActivityAction.UPDATED,
+                  actorUid = uid,
+                  actorName = actorName,
+                  targetMemberName = cleanTarget,
+                  title = mealTitle,
+                  changeDetail = MessCalculator.formatMealDiff(prevL, prevD, prevG, safeL, safeD, safeG),
+                  dateEpochDay = dateEpochDay,
+                ),
+              )
+            }
+          }
+          withTimeout(serverTimeoutMs) {
+            withTimeout(DEFAULT_WRITE_TIMEOUT_MS) {
+            batch.commit().await()
+          }
           }
         }
-        batch.commit().await()
+
+        try {
+          commitWithMemberUids(group.memberUids, checkIfLogExistsOnServer)
+        } catch (firstErr: Exception) {
+          val fsErr = firstErr.unwrapFirestoreException()
+          if (fsErr?.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+            val freshUids = resolveFreshMemberUids(group)
+            if (freshUids != null && freshUids.toSet() != group.memberUids.toSet()) {
+              commitWithMemberUids(freshUids, checkExistingLog = true)
+              return@withLock
+            }
+          }
+          throw firstErr
+        }
       }
     } catch (e: CancellationException) {
       throw e
@@ -1381,13 +1474,13 @@ class MessRepository(
     }
   }
 
-  suspend fun applyDayPresetToMembers(
+  override suspend fun applyDayPresetToMembers(
     group: MessGroup,
     cycleId: String,
     targetDateEpochDay: Long,
     entriesToWrite: List<MealEntry>,
-    memberNamesById: Map<String, String> = emptyMap(),
-    actorName: String = "",
+    memberNamesById: Map<String, String>,
+    actorName: String,
   ): Result<Unit> = runCatching {
     val uid = requireUserId()
     if (entriesToWrite.isEmpty()) return@runCatching
@@ -1492,7 +1585,9 @@ class MessRepository(
               ),
             )
           }
-          batch.commit().await()
+          withTimeout(DEFAULT_WRITE_TIMEOUT_MS) {
+            batch.commit().await()
+          }
         }
       }
     } catch (e: CancellationException) {
@@ -1503,7 +1598,7 @@ class MessRepository(
     }
   }
 
-  suspend fun addTransaction(
+  override suspend fun addTransaction(
     group: MessGroup,
     cycleId: String,
     type: TransactionType,
@@ -1512,16 +1607,25 @@ class MessRepository(
     amount: Double,
     paidByMemberId: String,
     dateEpochDay: Long,
-    actorName: String = "",
-    targetMemberName: String = "",
+    actorName: String,
+    targetMemberName: String,
+    expectedUid: String?,
+    txId: String?,
+    activityLogId: String?,
+    checkIfAlreadyExists: Boolean,
+    serverTimeoutMs: Long,
   ): Result<String> = runCatching {
-    val uid = requireUserId()
+    val uid = requireUserId(expectedUid)
     val cleanTitle = title.trim().take(100)
     require(cleanTitle.isNotEmpty()) { "Title cannot be empty." }
     require(amount > 0.0 && amount <= 10_000_000.0) { "Amount must be greater than zero." }
     val groupRef = db.collection("messGroups").document(group.id)
-    val txRef = groupRef.collection("transactions").document()
-    val logRef = groupRef.collection("activityLogs").document()
+    val txCol = groupRef.collection("transactions")
+    val logCol = groupRef.collection("activityLogs")
+    val cleanTxId = txId?.trim()?.takeIf { it.isNotEmpty() } ?: txCol.document().id
+    val cleanLogId = activityLogId?.trim()?.takeIf { it.isNotEmpty() } ?: logCol.document().id
+    val txRef = txCol.document(cleanTxId)
+    val logRef = logCol.document(cleanLogId)
     val currency = group.currencySymbol.ifBlank { "৳" }
     val payerLabel = targetMemberName.trim().take(80)
     val changeDetail =
@@ -1532,62 +1636,91 @@ class MessRepository(
         }
       }
 
-    val batch = db.batch()
-    batch.set(
-      txRef,
-      mapOf(
-        "groupId" to group.id,
-        "cycleId" to cycleId,
-        "memberUids" to group.memberUids,
-        "type" to type.name,
-        "title" to cleanTitle,
-        "notes" to notes.trim().take(300),
-        "amount" to amount,
-        "paidByMemberId" to paidByMemberId,
-        "dateEpochDay" to dateEpochDay,
-        "createdByUid" to uid,
-        "createdAt" to FieldValue.serverTimestamp(),
-        "updatedAt" to FieldValue.serverTimestamp(),
-      ),
-    )
-    batch.set(
-      logRef,
-      buildActivityLogPayload(
-        groupId = group.id,
-        cycleId = cycleId,
-        memberUids = group.memberUids,
-        category = ActivityCategory.EXPENSE,
-        action = ActivityAction.ADDED,
-        actorUid = uid,
-        actorName = actorName,
-        targetMemberName = payerLabel,
-        title = cleanTitle,
-        changeDetail = changeDetail,
-        dateEpochDay = dateEpochDay,
-      ),
-    )
+    suspend fun commitWithMemberUids(targetMemberUids: List<String>, verifyExistence: Boolean): String {
+      if (verifyExistence && txId != null) {
+        val txAlreadyOnServer =
+          withTimeoutOrNull(3_000L) { txRef.get(Source.SERVER).await().exists() } == true
+        if (txAlreadyOnServer) return cleanTxId
+      }
+      val skipLog =
+        verifyExistence && activityLogId != null && serverDocExists(logRef)
+      val batch = db.batch()
+      batch.set(
+        txRef,
+        mapOf(
+          "groupId" to group.id,
+          "cycleId" to cycleId,
+          "memberUids" to targetMemberUids,
+          "type" to type.name,
+          "title" to cleanTitle,
+          "notes" to notes.trim().take(300),
+          "amount" to amount,
+          "paidByMemberId" to paidByMemberId,
+          "dateEpochDay" to dateEpochDay,
+          "createdByUid" to uid,
+          "createdAt" to FieldValue.serverTimestamp(),
+          "updatedAt" to FieldValue.serverTimestamp(),
+        ),
+      )
+      if (!skipLog) {
+        batch.set(
+          logRef,
+          buildActivityLogPayload(
+            groupId = group.id,
+            cycleId = cycleId,
+            memberUids = targetMemberUids,
+            category = ActivityCategory.EXPENSE,
+            action = ActivityAction.ADDED,
+            actorUid = uid,
+            actorName = actorName,
+            targetMemberName = payerLabel,
+            title = cleanTitle,
+            changeDetail = changeDetail,
+            dateEpochDay = dateEpochDay,
+          ),
+        )
+      }
+      withTimeout(serverTimeoutMs) {
+        batch.commit().await()
+      }
+      return cleanTxId
+    }
+
     try {
-      batch.commit().await()
-      txRef.id
+      commitWithMemberUids(group.memberUids, checkIfAlreadyExists)
+    } catch (e: TimeoutCancellationException) {
+      handleFirestoreError(e, OperationType.CREATE, txRef.path)
+      throw e
     } catch (e: CancellationException) {
       throw e
     } catch (e: Exception) {
+      val fsErr = e.unwrapFirestoreException()
+      if (fsErr?.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+        val freshUids = resolveFreshMemberUids(group)
+        if (freshUids != null && freshUids.toSet() != group.memberUids.toSet()) {
+          return@runCatching commitWithMemberUids(freshUids, verifyExistence = true)
+        }
+      }
       handleFirestoreError(e, OperationType.CREATE, txRef.path)
       throw e
     }
   }
 
-  suspend fun addBulkBazaarTransactions(
+  override suspend fun addBulkBazaarTransactions(
     group: MessGroup,
     cycleId: String,
     items: List<BulkBazaarItem>,
     sharedNotes: String,
     paidByMemberId: String,
     dateEpochDay: Long,
-    actorName: String = "",
-    targetMemberName: String = "",
+    actorName: String,
+    targetMemberName: String,
+    expectedUid: String?,
+    opIdPrefix: String?,
+    checkIfAlreadyExists: Boolean,
+    serverTimeoutMs: Long,
   ): Result<Int> = runCatching {
-    val uid = requireUserId()
+    val uid = requireUserId(expectedUid)
     val validItems =
       items
         .map { it.copy(title = it.title.trim().take(100)) }
@@ -1597,9 +1730,11 @@ class MessRepository(
     val cleanNotes = sharedNotes.trim().take(300)
     val groupRef = db.collection("messGroups").document(group.id)
     val txCol = groupRef.collection("transactions")
+    val logCol = groupRef.collection("activityLogs")
     val currency = group.currencySymbol.ifBlank { "৳" }
     val payerLabel = targetMemberName.trim().take(80)
     val totalAmount = validItems.sumOf { it.amount }
+    val cleanPrefix = opIdPrefix?.trim()?.takeIf { it.isNotEmpty() }
     val bulkTitle =
       if (validItems.size == 1) {
         validItems.first().title
@@ -1620,17 +1755,36 @@ class MessRepository(
         }
       }
 
-    try {
-      validItems.chunked(350).forEachIndexed { chunkIdx, chunk ->
+    suspend fun commitBulk(targetMemberUids: List<String>, verifyExistence: Boolean): Int {
+      val indexedItems =
+        validItems.mapIndexed { idx, item ->
+          val docId = if (cleanPrefix != null) "tx_${cleanPrefix}_$idx" else txCol.document().id
+          docId to item
+        }
+      val pendingItems =
+        if (verifyExistence && cleanPrefix != null) {
+          indexedItems.filter { (docId, _) -> !serverDocExists(txCol.document(docId)) }
+        } else {
+          indexedItems
+        }
+      if (pendingItems.isEmpty()) return validItems.size
+
+      val logRef =
+        if (cleanPrefix != null) logCol.document("log_${cleanPrefix}_0")
+        else logCol.document()
+      val skipLog =
+        verifyExistence && cleanPrefix != null && serverDocExists(logRef)
+
+      pendingItems.chunked(350).forEachIndexed { chunkIdx, chunk ->
         val batch = db.batch()
-        chunk.forEach { item ->
-          val txRef = txCol.document()
+        chunk.forEach { (docId, item) ->
+          val txRef = txCol.document(docId)
           batch.set(
             txRef,
             mapOf(
               "groupId" to group.id,
               "cycleId" to cycleId,
-              "memberUids" to group.memberUids,
+              "memberUids" to targetMemberUids,
               "type" to TransactionType.BAZAAR.name,
               "title" to item.title,
               "notes" to cleanNotes,
@@ -1643,14 +1797,13 @@ class MessRepository(
             ),
           )
         }
-        if (chunkIdx == 0) {
-          val logRef = groupRef.collection("activityLogs").document()
+        if (chunkIdx == 0 && !skipLog) {
           batch.set(
             logRef,
             buildActivityLogPayload(
               groupId = group.id,
               cycleId = cycleId,
-              memberUids = group.memberUids,
+              memberUids = targetMemberUids,
               category = ActivityCategory.EXPENSE,
               action = ActivityAction.ADDED,
               actorUid = uid,
@@ -1662,23 +1815,41 @@ class MessRepository(
             ),
           )
         }
-        batch.commit().await()
+        withTimeout(serverTimeoutMs) {
+          withTimeout(DEFAULT_WRITE_TIMEOUT_MS) {
+            batch.commit().await()
+          }
+        }
       }
-      validItems.size
+      return validItems.size
+    }
+
+    try {
+      commitBulk(group.memberUids, checkIfAlreadyExists)
+    } catch (e: TimeoutCancellationException) {
+      handleFirestoreError(e, OperationType.CREATE, txCol.path)
+      throw e
     } catch (e: CancellationException) {
       throw e
     } catch (e: Exception) {
+      val fsErr = e.unwrapFirestoreException()
+      if (fsErr?.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+        val freshUids = resolveFreshMemberUids(group)
+        if (freshUids != null && freshUids.toSet() != group.memberUids.toSet()) {
+          return@runCatching commitBulk(freshUids, verifyExistence = true)
+        }
+      }
       handleFirestoreError(e, OperationType.CREATE, txCol.path)
       throw e
     }
   }
 
-  suspend fun deleteTransaction(
+  override suspend fun deleteTransaction(
     groupId: String,
     txId: String,
-    actorName: String = "",
-    currencySymbol: String = "৳",
-    groupMemberUids: List<String>? = null,
+    actorName: String,
+    currencySymbol: String,
+    groupMemberUids: List<String>?,
   ): Result<Unit> = runCatching {
     val uid = requireUserId()
     val groupRef = db.collection("messGroups").document(groupId)
@@ -1730,7 +1901,7 @@ class MessRepository(
     }
   }
 
-  suspend fun unlockCycle(groupId: String, cycleId: String): Result<Unit> = runCatching {
+  override suspend fun unlockCycle(groupId: String, cycleId: String): Result<Unit> = runCatching {
     val uid = requireUserId()
     val groupRef = db.collection("messGroups").document(groupId)
     val group = groupRef.get(Source.SERVER).await().toObject(MessGroup::class.java)
@@ -1752,7 +1923,7 @@ class MessRepository(
     }
   }
 
-  suspend fun resetGroupData(groupId: String): Result<Unit> = runCatching {
+  override suspend fun resetGroupData(groupId: String): Result<Unit> = runCatching {
     val uid = requireUserId()
     val groupRef = db.collection("messGroups").document(groupId)
     val group = groupRef.get(Source.SERVER).await().toObject(MessGroup::class.java)
@@ -1830,7 +2001,7 @@ class MessRepository(
     }
   }
 
-  suspend fun switchActiveCycle(groupId: String, cycleId: String): Result<Unit> = runCatching {
+  override suspend fun switchActiveCycle(groupId: String, cycleId: String): Result<Unit> = runCatching {
     requireUserId()
     val groupRef = db.collection("messGroups").document(groupId)
     try {
@@ -1845,12 +2016,12 @@ class MessRepository(
     }
   }
 
-  suspend fun createCycle(
+  override suspend fun createCycle(
     group: MessGroup,
     cycleMode: CycleMode,
     referenceDate: LocalDate,
-    closePreviousCycleId: String? = null,
-    carryForwardBalances: Map<String, Double> = emptyMap(),
+    closePreviousCycleId: String?,
+    carryForwardBalances: Map<String, Double>,
   ): Result<String> = runCatching {
     val uid = requireUserId()
     val groupRef = db.collection("messGroups").document(group.id)
@@ -1919,13 +2090,13 @@ class MessRepository(
     }
   }
 
-  suspend fun updateGroupSettings(
+  override suspend fun updateGroupSettings(
     group: MessGroup,
     name: String,
     currencySymbol: String,
     cycleMode: CycleMode,
-    weekStartDay: Int = group.weekStartDay,
-    customWeekStartEpochDay: Long = group.customWeekStartEpochDay,
+    weekStartDay: Int,
+    customWeekStartEpochDay: Long,
   ): Result<Unit> = runCatching {
     requireUserId()
     require(weekStartDay in 1..7) { "Choose a valid week-start day." }
@@ -1952,7 +2123,7 @@ class MessRepository(
     }
   }
 
-  suspend fun importWorkbookIntoCycle(
+  override suspend fun importWorkbookIntoCycle(
     group: MessGroup,
     cycleId: String,
     existingMembers: List<MessMember>,
@@ -2116,6 +2287,7 @@ class MessRepository(
 
   companion object {
     private const val TAG = "MessRepository"
+    internal const val DEFAULT_WRITE_TIMEOUT_MS = 10_000L
     private val INVITE_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789".toCharArray()
     private val RANDOM = SecureRandom()
 

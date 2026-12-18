@@ -794,6 +794,166 @@ class MessRepositoryRuleTest : FirestoreEmulatorTestBase() {
     assertTrue(logs.single().second.any { it.title == "Shared Rice" })
   }
 
+  @Test
+  fun addTransaction_andBulkBazaar_idempotentRetryWithDeterministicIds_doNotDuplicateDocsOrLogs() = runBlocking {
+    val suffix = UUID.randomUUID().toString().take(8)
+    val uid = signInTestUser("idempotent_$suffix@test.com")
+    val repo = MessRepository(firestore, auth)
+    val groupId = withTimeout(DEFAULT_TIMEOUT_MS) {
+      repo.createMessGroup(
+        name = "Idempotent Mess $suffix",
+        currencySymbol = "₹",
+        cycleMode = CycleMode.MONTHLY,
+        creatorMemberName = "Manager",
+      ).getOrThrow()
+    }
+    val groupRef = firestore.collection("messGroups").document(groupId)
+    val group = groupRef.get(Source.SERVER).await().toObject(MessGroup::class.java)!!
+    val member = groupRef.collection("members").whereEqualTo("linkedUid", uid)
+      .get(Source.SERVER).await().toObjects(MessMember::class.java).single()
+    val today = LocalDate.now().toEpochDay()
+
+    withTimeout(10_000L) {
+      repo.addTransaction(
+        group = group,
+        cycleId = group.activeCycleId,
+        type = TransactionType.BAZAAR,
+        title = "Rice Retry Safe",
+        notes = "",
+        amount = 250.0,
+        paidByMemberId = member.id,
+        dateEpochDay = today,
+        actorName = "Manager",
+        targetMemberName = "Manager",
+        expectedUid = uid,
+        txId = "tx_det_$suffix",
+        activityLogId = "log_det_$suffix",
+        checkIfAlreadyExists = false,
+      ).getOrThrow()
+
+      // Replay same operationId with checkIfAlreadyExists = true -> must NOT duplicate tx or fail activityLogs update
+      repo.addTransaction(
+        group = group,
+        cycleId = group.activeCycleId,
+        type = TransactionType.BAZAAR,
+        title = "Rice Retry Safe",
+        notes = "",
+        amount = 250.0,
+        paidByMemberId = member.id,
+        dateEpochDay = today,
+        actorName = "Manager",
+        targetMemberName = "Manager",
+        expectedUid = uid,
+        txId = "tx_det_$suffix",
+        activityLogId = "log_det_$suffix",
+        checkIfAlreadyExists = true,
+      ).getOrThrow()
+
+      val items = listOf(
+        com.example.domain.BulkBazaarItem("Oil", 140.0),
+        com.example.domain.BulkBazaarItem("Onion", 60.0),
+      )
+      repo.addBulkBazaarTransactions(
+        group = group,
+        cycleId = group.activeCycleId,
+        items = items,
+        sharedNotes = "Bulk",
+        paidByMemberId = member.id,
+        dateEpochDay = today,
+        actorName = "Manager",
+        targetMemberName = "Manager",
+        expectedUid = uid,
+        opIdPrefix = "bulk_$suffix",
+        checkIfAlreadyExists = false,
+      ).getOrThrow()
+
+      // Replay bulk with checkIfAlreadyExists = true -> zero duplicates!
+      repo.addBulkBazaarTransactions(
+        group = group,
+        cycleId = group.activeCycleId,
+        items = items,
+        sharedNotes = "Bulk",
+        paidByMemberId = member.id,
+        dateEpochDay = today,
+        actorName = "Manager",
+        targetMemberName = "Manager",
+        expectedUid = uid,
+        opIdPrefix = "bulk_$suffix",
+        checkIfAlreadyExists = true,
+      ).getOrThrow()
+    }
+
+    val allTx = groupRef.collection("transactions").get(Source.SERVER).await()
+    val allLogs = groupRef.collection("activityLogs").get(Source.SERVER).await()
+    assertEquals(3, allTx.size())
+    assertEquals(2, allLogs.size())
+  }
+
+  @Test
+  fun addMealAndTransaction_withStaleMemberUids_refreshesFromServerAndSucceeds() = runBlocking<Unit> {
+    val suffix = UUID.randomUUID().toString().take(8)
+    val mgrUid = signInTestUser("stale_mgr_$suffix@test.com")
+    val mgrRepo = MessRepository(firestore, auth)
+    val groupId = withTimeout(DEFAULT_TIMEOUT_MS) {
+      mgrRepo.createMessGroup(
+        name = "Stale Uids $suffix",
+        currencySymbol = "₹",
+        cycleMode = CycleMode.MONTHLY,
+        creatorMemberName = "Manager",
+      ).getOrThrow()
+    }
+    val groupRef = firestore.collection("messGroups").document(groupId)
+    val staleGroupBeforeJoin = groupRef.get(Source.SERVER).await().toObject(MessGroup::class.java)!!
+    val mgrMember = groupRef.collection("members").whereEqualTo("linkedUid", mgrUid)
+      .get(Source.SERVER).await().toObjects(MessMember::class.java).single()
+
+    // Another member joins on another device, changing messGroups.memberUids on server
+    signInTestUser("stale_bob_$suffix@test.com")
+    val bobRepo = MessRepository(firestore, auth)
+    bobRepo.joinMessGroupByInviteCode(staleGroupBeforeJoin.inviteCode, "Bob").getOrThrow()
+
+    // Manager tries to add a meal and an expense with STALE memberUids -> auto-refreshes and succeeds!
+    signInTestUser("stale_mgr_$suffix@test.com")
+    val today = LocalDate.now().toEpochDay()
+    withTimeout(DEFAULT_TIMEOUT_MS) {
+      mgrRepo.upsertMealEntry(
+        group = staleGroupBeforeJoin,
+        cycleId = staleGroupBeforeJoin.activeCycleId,
+        memberId = mgrMember.id,
+        dateEpochDay = today,
+        lunch = 1.0,
+        dinner = 1.0,
+        guestMeals = 2.0,
+        targetMemberName = "Manager",
+        actorName = "Manager",
+        expectedUid = mgrUid,
+        activityLogId = "log_stale_meal_$suffix",
+      ).getOrThrow()
+
+      mgrRepo.addTransaction(
+        group = staleGroupBeforeJoin,
+        cycleId = staleGroupBeforeJoin.activeCycleId,
+        type = TransactionType.BAZAAR,
+        title = "Stale Synced Rice",
+        notes = "",
+        amount = 180.0,
+        paidByMemberId = mgrMember.id,
+        dateEpochDay = today,
+        actorName = "Manager",
+        targetMemberName = "Manager",
+        expectedUid = mgrUid,
+        txId = "tx_stale_$suffix",
+        activityLogId = "log_stale_tx_$suffix",
+      ).getOrThrow()
+    }
+
+    val savedMeal = groupRef.collection("mealEntries").document("${staleGroupBeforeJoin.activeCycleId}_${today}_${mgrMember.id}").get(Source.SERVER).await()
+    assertTrue(savedMeal.exists())
+    assertEquals(2.0, savedMeal.getDouble("guestMeals") ?: 0.0, 0.001)
+    val savedTx = groupRef.collection("transactions").document("tx_stale_$suffix").get(Source.SERVER).await()
+    assertTrue(savedTx.exists())
+  }
+
   private companion object {
     const val DEFAULT_TIMEOUT_MS = 6000L
     const val FLOW_TIMEOUT_MS = 4000L

@@ -25,9 +25,12 @@ import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CloudDone
+import androidx.compose.material.icons.filled.CloudOff
+import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Mail
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.PhotoSizeSelectLarge
@@ -57,6 +60,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.ui.SyncStatusUi
 import com.example.ui.theme.LiquidGlassCard
 import com.example.ui.theme.LiquidGlassPill
 import com.example.ui.theme.NegativeCrimson
@@ -92,6 +96,7 @@ fun ProfileScreen(
   onInstallReadyApk: (AppUpdateReleaseInfo, String) -> Unit,
   onOpenReleasePage: (String) -> Unit,
   onSignOut: () -> Unit,
+  syncStatus: SyncStatusUi = SyncStatusUi(),
 ) {
   BackHandler(onBack = onNavigateBack)
 
@@ -160,22 +165,31 @@ fun ProfileScreen(
           overflow = TextOverflow.Ellipsis,
         )
       }
+      val (pillTint, pillIcon) =
+        when {
+          syncStatus.failedCount > 0 -> negativeColor to Icons.Filled.ErrorOutline
+          !syncStatus.isOnline -> MaterialTheme.colorScheme.tertiary to Icons.Filled.CloudOff
+          syncStatus.isSyncing || syncStatus.pendingCount > 0 ->
+            MaterialTheme.colorScheme.primary to Icons.Filled.CloudSync
+          else -> positiveColor to Icons.Filled.CloudDone
+        }
       LiquidGlassPill(
-        tint = positiveColor,
+        tint = pillTint,
         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+        modifier = Modifier.testTag("profile_sync_status_pill"),
       ) {
         Icon(
-          imageVector = Icons.Filled.CloudDone,
+          imageVector = pillIcon,
           contentDescription = null,
-          tint = positiveColor,
+          tint = pillTint,
           modifier = Modifier.size(14.dp),
         )
         Spacer(modifier = Modifier.width(5.dp))
         Text(
-          text = "Live Sync",
+          text = syncStatus.pillLabel,
           style = MaterialTheme.typography.labelSmall,
           fontWeight = FontWeight.SemiBold,
-          color = positiveColor,
+          color = pillTint,
         )
       }
     }
