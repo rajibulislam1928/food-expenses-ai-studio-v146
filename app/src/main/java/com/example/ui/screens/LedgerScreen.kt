@@ -147,7 +147,7 @@ fun LedgerScreen(
     }
 
   LazyColumn(
-    modifier = Modifier.fillMaxSize(),
+    modifier = Modifier.fillMaxSize().testTag("ledger_list"),
     contentPadding = PaddingValues(14.dp),
     verticalArrangement = Arrangement.spacedBy(12.dp),
   ) {
@@ -320,6 +320,17 @@ fun LedgerScreen(
           negativeColor = negativeColor,
           onSettleClick = { pendingSettle = standing },
           onSendReminderClick = { onSendReminder(standing) },
+        )
+      }
+    }
+
+    if (data.summary.guestMealRecords.isNotEmpty()) {
+      item {
+        GuestMealEntriesSectionCard(
+          records = data.summary.guestMealRecords,
+          currency = currency,
+          mealRate = data.summary.mealRate,
+          sectionTag = "ledger_guest_entries_section",
         )
       }
     }
@@ -757,7 +768,7 @@ private fun BalanceSheetCard(
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
       ) {
-        Text(standing.member.name, style = MaterialTheme.typography.titleMedium)
+        Text(standing.member.name.ifBlank { "Unknown member" }, style = MaterialTheme.typography.titleMedium)
         Text(
           text =
             when {
@@ -773,11 +784,20 @@ private fun BalanceSheetCard(
         )
       }
 
+      MemberMealBreakdownStrip(
+        ownMeals = standing.ownMeals,
+        guestMeals = standing.guestMeals,
+        totalMeals = standing.totalMeals,
+        totalCost = standing.totalPayable,
+        guestMealCost = standing.guestMealCost,
+        currency = currency,
+        testTagPrefix = "ledger_member_${standing.member.id}",
+      )
+
       Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
       ) {
-        LedgerMiniCell("Meals", MessCalculator.formatMeals(standing.totalMeals))
         LedgerMiniCell("Meal Cost", MessCalculator.formatAmount(standing.mealCost, currency))
         LedgerMiniCell("Fixed Share", MessCalculator.formatAmount(standing.fixedShare, currency))
         LedgerMiniCell("Paid / Dep", MessCalculator.formatAmount(standing.totalCredits, currency))

@@ -10,6 +10,15 @@ import java.text.DecimalFormat
 import java.text.DecimalFormatSymbols
 import java.util.Locale
 
+data class GuestMealRecord(
+  val entry: MealEntry,
+  val memberId: String,
+  val memberName: String?,
+  val dateEpochDay: Long,
+  val guestMeals: Double,
+  val guestCost: Double,
+)
+
 data class MemberStanding(
   val member: MessMember,
   val totalMeals: Double,
@@ -21,6 +30,10 @@ data class MemberStanding(
   val settlementDuePaid: Double,
   val settlementRefundReceived: Double,
   val netBalance: Double,
+  val ownMeals: Double = totalMeals,
+  val guestMeals: Double = 0.0,
+  val guestMealCost: Double = 0.0,
+  val ownMealCost: Double = mealCost,
 ) {
   val totalCredits: Double
     get() = totalDeposited + outOfPocketPaid + settlementDuePaid - settlementRefundReceived
@@ -45,6 +58,9 @@ data class CycleSummary(
   val messPoolCashBalance: Double = 0.0,
   val standings: List<MemberStanding> = emptyList(),
   val settlementTransfers: List<SettlementTransfer> = emptyList(),
+  val totalOwnMeals: Double = totalMeals,
+  val totalGuestMeals: Double = 0.0,
+  val guestMealRecords: List<GuestMealRecord> = emptyList(),
 )
 
 object MessCalculator {
@@ -63,7 +79,9 @@ object MessCalculator {
     val totalFixed = fixedTx.sumOf { it.amount }
     val totalDeposits = depositTx.sumOf { it.amount }
 
-    val totalMeals = mealEntries.sumOf { it.totalMeals() }
+    val totalOwnMeals = mealEntries.sumOf { it.ownMeals() }
+    val totalGuestMeals = mealEntries.sumOf { it.guestMealsCount() }
+    val totalMeals = totalOwnMeals + totalGuestMeals
     val mealRate = if (totalMeals > 0.0) totalBazaar / totalMeals else 0.0
 
     val activeMembers = members.filter { it.isActive }
@@ -86,10 +104,15 @@ object MessCalculator {
     val messPoolCashBalance = totalDeposits + settlementsIn - poolBazaar - poolFixed - settlementsOut
 
     val mealsByMember = mealEntries.groupBy { it.memberId }
+    val memberById = members.associateBy { it.id }
     val standings =
       members.map { member ->
-        val memberMeals =
-          mealsByMember[member.id]?.sumOf { it.totalMeals() } ?: 0.0
+        val memberEntries = mealsByMember[member.id].orEmpty()
+        val memberOwnMeals = memberEntries.sumOf { it.ownMeals() }
+        val memberGuestMeals = memberEntries.sumOf { it.guestMealsCount() }
+        val memberMeals = memberOwnMeals + memberGuestMeals
+        val ownMealCost = memberOwnMeals * mealRate
+        val guestMealCost = memberGuestMeals * mealRate
         val mealCost = memberMeals * mealRate
         val fixedShare = if (member.isActive || activeMembers.isEmpty()) fixedSharePerMember else 0.0
         val totalPayable = mealCost + fixedShare
@@ -126,8 +149,32 @@ object MessCalculator {
           settlementDuePaid = duePaid,
           settlementRefundReceived = refundReceived,
           netBalance = netBalance,
+          ownMeals = memberOwnMeals,
+          guestMeals = memberGuestMeals,
+          guestMealCost = guestMealCost,
+          ownMealCost = ownMealCost,
         )
       }
+
+    val guestMealRecords =
+      mealEntries
+        .filter { it.guestMealsCount() > 0.0 }
+        .sortedWith(
+          compareByDescending<MealEntry> { it.dateEpochDay }
+            .thenBy { memberById[it.memberId]?.name?.lowercase(Locale.US) ?: "~" }
+        )
+        .map { entry ->
+          val count = entry.guestMealsCount()
+          val memberName = memberById[entry.memberId]?.name?.trim()?.takeIf { it.isNotEmpty() }
+          GuestMealRecord(
+            entry = entry,
+            memberId = entry.memberId,
+            memberName = memberName,
+            dateEpochDay = entry.dateEpochDay,
+            guestMeals = count,
+            guestCost = count * mealRate,
+          )
+        }
 
     val settlementTransfers = computeSettlementPlan(standings)
 
@@ -143,6 +190,9 @@ object MessCalculator {
       messPoolCashBalance = messPoolCashBalance,
       standings = standings,
       settlementTransfers = settlementTransfers,
+      totalOwnMeals = totalOwnMeals,
+      totalGuestMeals = totalGuestMeals,
+      guestMealRecords = guestMealRecords,
     )
   }
 
@@ -228,8 +278,28 @@ object MessCalculator {
   }
 
   fun formatMeals(meals: Double): String {
+    val safeMeals = if (meals.isFinite()) meals else 0.0
     val formatter = DecimalFormat("#,##0.##", DecimalFormatSymbols(Locale.US))
-    return formatter.format(meals)
+    return formatter.format(safeMeals)
+  }
+
+  fun formatEpochDay(epochDay: Long): String =
+    runCatching {
+      java.time.LocalDate.ofEpochDay(epochDay)
+        .format(java.time.format.DateTimeFormatter.ofPattern("MMM d, yyyy", Locale.US))
+    }.getOrElse { "Date #$epochDay" }
+
+  fun formatGuestMealCount(guestMeals: Double): String {
+    val safeGuest = if (guestMeals.isFinite() && guestMeals > 0.0) guestMeals else 0.0
+    val formatted = formatMeals(safeGuest)
+    return if (kotlin.math.abs(safeGuest - 1.0) < 0.001) "$formatted guest meal"
+    else "$formatted guest meals"
+  }
+
+  fun formatGuestAttribution(memberName: String?): String {
+    val clean = memberName?.trim().orEmpty()
+    return if (clean.isEmpty()) "Added by: Unknown member"
+    else "Guest derived from: $clean"
   }
 
   fun computeMemberContributions(

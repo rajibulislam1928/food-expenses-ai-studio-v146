@@ -108,7 +108,7 @@ fun OverviewScreen(
     }
 
   LazyColumn(
-    modifier = Modifier.fillMaxSize(),
+    modifier = Modifier.fillMaxSize().testTag("overview_list"),
     contentPadding = PaddingValues(14.dp),
     verticalArrangement = Arrangement.spacedBy(12.dp),
   ) {
@@ -192,6 +192,14 @@ fun OverviewScreen(
                 label = "Pool Cash",
                 value = MessCalculator.formatAmount(summary.messPoolCashBalance, currency),
                 modifier = Modifier.weight(1f),
+              )
+            }
+            if (summary.totalGuestMeals > 0.0) {
+              Text(
+                text =
+                  "Own ${MessCalculator.formatMeals(summary.totalOwnMeals)} · Guest ${MessCalculator.formatMeals(summary.totalGuestMeals)}",
+                style = MaterialTheme.typography.labelMedium.merge(TabularNumberStyle),
+                color = Color(0xFFC9F7E2),
               )
             }
           }
@@ -409,6 +417,17 @@ fun OverviewScreen(
           negativeColor = negativeColor,
           onClick = { onNavigateTab(MessTab.LEDGER) },
           onSendReminderClick = { onSendReminder(standing) },
+        )
+      }
+    }
+
+    if (summary.guestMealRecords.isNotEmpty()) {
+      item {
+        GuestMealEntriesSectionCard(
+          records = summary.guestMealRecords,
+          currency = currency,
+          mealRate = summary.mealRate,
+          sectionTag = "overview_guest_entries_section",
         )
       }
     }
@@ -644,6 +663,19 @@ private fun PersonalStandingCard(
           )
         }
       }
+
+      MemberMealBreakdownStrip(
+        ownMeals = standing.ownMeals,
+        guestMeals = standing.guestMeals,
+        totalMeals = standing.totalMeals,
+        totalCost = standing.totalPayable,
+        guestMealCost = standing.guestMealCost,
+        currency = currency,
+        labelColor = Color.White.copy(alpha = 0.85f),
+        valueColor = Color.White,
+        containerColor = Color.White.copy(alpha = 0.14f),
+        testTagPrefix = "personal_standing",
+      )
     }
   }
 }
@@ -739,21 +771,21 @@ private fun MemberStandingPreviewRow(
           verticalAlignment = Alignment.CenterVertically,
           horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
+          val memberDisplayName = standing.member.name.ifBlank { "Unknown member" }
           MemberAvatar(
-            name = standing.member.name,
+            name = memberDisplayName,
             photoBase64 = standing.member.avatarBase64,
             size = 36.dp,
           )
           Column {
             Text(
-              text = standing.member.name,
+              text = memberDisplayName,
               style = MaterialTheme.typography.titleSmall,
               maxLines = 1,
               overflow = TextOverflow.Ellipsis,
             )
             Text(
-              text =
-                "${MessCalculator.formatMeals(standing.totalMeals)} meals · Contributed ${MessCalculator.formatAmount(contributions.totalContributed, currency)}",
+              text = "Contributed ${MessCalculator.formatAmount(contributions.totalContributed, currency)}",
               style = MaterialTheme.typography.bodySmall.merge(TabularNumberStyle),
               color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -769,6 +801,16 @@ private fun MemberStandingPreviewRow(
           color = balanceColor,
         )
       }
+
+      MemberMealBreakdownStrip(
+        ownMeals = standing.ownMeals,
+        guestMeals = standing.guestMeals,
+        totalMeals = standing.totalMeals,
+        totalCost = standing.totalPayable,
+        guestMealCost = standing.guestMealCost,
+        currency = currency,
+        testTagPrefix = "overview_member_${standing.member.id}",
+      )
 
       Row(
         modifier = Modifier.fillMaxWidth(),

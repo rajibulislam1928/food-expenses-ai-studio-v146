@@ -124,7 +124,16 @@ data class MealEntry(
   @ServerTimestamp val createdAt: Timestamp? = null,
   @ServerTimestamp val updatedAt: Timestamp? = null,
 ) {
-  fun totalMeals(): Double = lunch + dinner + guestMeals
+  fun ownMeals(): Double {
+    val safeLunch = if (lunch.isFinite() && lunch > 0.0) lunch else 0.0
+    val safeDinner = if (dinner.isFinite() && dinner > 0.0) dinner else 0.0
+    return safeLunch + safeDinner
+  }
+
+  fun guestMealsCount(): Double =
+    if (guestMeals.isFinite() && guestMeals > 0.0) guestMeals else 0.0
+
+  fun totalMeals(): Double = ownMeals() + guestMealsCount()
 }
 
 @IgnoreExtraProperties

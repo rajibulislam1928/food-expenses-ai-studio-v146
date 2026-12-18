@@ -615,4 +615,114 @@ class MessCalculatorAndXlsxTest {
     assertTrue(csv.contains("'+BadTitle"))
     assertTrue(csv.contains("'-BadNote"))
   }
+
+  @Test
+  fun `guest meal calculation adds to adding member, updates meal rate once, and leaves own meals unchanged`() {
+    val memberA = MessMember(id = "m1", name = "Member A", isActive = true)
+    val memberB = MessMember(id = "m2", name = "Member B", isActive = true)
+    val members = listOf(memberA, memberB)
+    val dec8 = LocalDate.of(2026, 12, 8).toEpochDay()
+    val bazaarTx =
+      listOf(
+        MessTransaction(
+          id = "t_bazaar",
+          type = TransactionType.BAZAAR.name,
+          title = "Groceries",
+          amount = 900.0,
+          paidByMemberId = MessTransaction.POOL_PAYER_ID,
+          dateEpochDay = dec8,
+        )
+      )
+
+    // Before guest meals: Member A has 8 own meals, Member B has 10 own meals -> total 18 meals, rate = 50.0, A cost = 400.0
+    val beforeEntries =
+      listOf(
+        MealEntry(id = "e1", memberId = "m1", dateEpochDay = dec8, lunch = 4.0, dinner = 4.0, guestMeals = 0.0),
+        MealEntry(id = "e2", memberId = "m2", dateEpochDay = dec8, lunch = 5.0, dinner = 5.0, guestMeals = 0.0),
+      )
+    val before = MessCalculator.computeCycleSummary(members, beforeEntries, bazaarTx)
+    assertEquals(18.0, before.totalMeals, 0.001)
+    assertEquals(18.0, before.totalOwnMeals, 0.001)
+    assertEquals(0.0, before.totalGuestMeals, 0.001)
+    assertEquals(50.0, before.mealRate, 0.001)
+    val standingABefore = before.standings.first { it.member.id == "m1" }
+    assertEquals(400.0, standingABefore.mealCost, 0.001)
+    assertTrue(before.guestMealRecords.isEmpty())
+
+    // Add 2 guest meals as Member A: total = 20, rate = 45.0, A own = 8, A guest = 2, A total = 10, A cost = 450.0
+    val afterEntries =
+      listOf(
+        MealEntry(id = "e1", memberId = "m1", dateEpochDay = dec8, lunch = 4.0, dinner = 4.0, guestMeals = 2.0),
+        MealEntry(id = "e2", memberId = "m2", dateEpochDay = dec8, lunch = 5.0, dinner = 5.0, guestMeals = 0.0),
+      )
+    val after = MessCalculator.computeCycleSummary(members, afterEntries, bazaarTx)
+    assertEquals(20.0, after.totalMeals, 0.001)
+    assertEquals(18.0, after.totalOwnMeals, 0.001)
+    assertEquals(2.0, after.totalGuestMeals, 0.001)
+    assertEquals(45.0, after.mealRate, 0.001)
+
+    val standingAAfter = after.standings.first { it.member.id == "m1" }
+    assertEquals(8.0, standingAAfter.ownMeals, 0.001)
+    assertEquals(2.0, standingAAfter.guestMeals, 0.001)
+    assertEquals(10.0, standingAAfter.totalMeals, 0.001)
+    assertEquals(360.0, standingAAfter.ownMealCost, 0.001)
+    assertEquals(90.0, standingAAfter.guestMealCost, 0.001)
+    assertEquals(450.0, standingAAfter.mealCost, 0.001)
+    assertEquals(450.0, standingAAfter.totalPayable, 0.001)
+    assertTrue(standingAAfter.totalPayable > standingABefore.totalPayable)
+
+    val standingBAfter = after.standings.first { it.member.id == "m2" }
+    assertEquals(10.0, standingBAfter.ownMeals, 0.001)
+    assertEquals(0.0, standingBAfter.guestMeals, 0.001)
+    assertEquals(450.0, standingBAfter.totalPayable, 0.001)
+    // Total collected across both members equals total bazaar (no double counting)
+    assertEquals(900.0, standingAAfter.mealCost + standingBAfter.mealCost, 0.001)
+
+    assertEquals(1, after.guestMealRecords.size)
+    val record = after.guestMealRecords.first()
+    assertEquals("Member A", record.memberName)
+    assertEquals(2.0, record.guestMeals, 0.001)
+    assertEquals(90.0, record.guestCost, 0.001)
+    assertEquals("2 guest meals", MessCalculator.formatGuestMealCount(record.guestMeals))
+    assertEquals("Guest derived from: Member A", MessCalculator.formatGuestAttribution(record.memberName))
+  }
+
+  @Test
+  fun `old guest meal records without member name stay visible, do not crash, and show Unknown member attribution`() {
+    val blankMember = MessMember(id = "m_blank", name = "   ", isActive = true)
+    val activeMember = MessMember(id = "m1", name = "Member A", isActive = true)
+    val dec1 = LocalDate.of(2026, 12, 1).toEpochDay()
+
+    val entries =
+      listOf(
+        MealEntry(id = "old_orphan", memberId = "", dateEpochDay = dec1, guestMeals = 2.0),
+        MealEntry(id = "old_blank", memberId = "m_blank", dateEpochDay = dec1, guestMeals = 3.0),
+        MealEntry(id = "old_nan", memberId = "deleted_id", dateEpochDay = 999_999_999_999L, lunch = Double.NaN, guestMeals = Double.NaN),
+        MealEntry(id = "a_own", memberId = "m1", dateEpochDay = dec1, lunch = 5.0, dinner = 0.0),
+      )
+    val bazaarTx =
+      listOf(
+        MessTransaction(
+          id = "t1",
+          type = TransactionType.BAZAAR.name,
+          title = "Bazaar",
+          amount = 1000.0,
+          paidByMemberId = MessTransaction.POOL_PAYER_ID,
+          dateEpochDay = dec1,
+        )
+      )
+
+    val summary = MessCalculator.computeCycleSummary(listOf(activeMember, blankMember), entries, bazaarTx)
+    assertEquals(10.0, summary.totalMeals, 0.001)
+    assertEquals(5.0, summary.totalGuestMeals, 0.001)
+    assertEquals(100.0, summary.mealRate, 0.001)
+    assertEquals(2, summary.guestMealRecords.size)
+    assertTrue(summary.guestMealRecords.all { it.memberName == null })
+    assertTrue(
+      summary.guestMealRecords.all {
+        MessCalculator.formatGuestAttribution(it.memberName) == "Added by: Unknown member"
+      }
+    )
+    assertEquals("Date #999999999999", MessCalculator.formatEpochDay(999_999_999_999L))
+  }
 }

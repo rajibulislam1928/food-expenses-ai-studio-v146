@@ -47,6 +47,7 @@ import androidx.compose.ui.unit.dp
 import com.example.data.model.CycleStatus
 import com.example.data.model.MealEntry
 import com.example.data.model.MessMember
+import com.example.domain.MemberStanding
 import com.example.domain.MessCalculator
 import com.example.ui.MessDashboardData
 import com.example.ui.theme.LiquidGlassSurfaceCard
@@ -80,6 +81,9 @@ fun MealsScreen(
   val mealsForDate =
     data.cycleMeals.filter { it.dateEpochDay == selectedDateEpochDay }.associateBy { it.memberId }
   val dayTotalMeals = mealsForDate.values.sumOf { it.totalMeals() }
+  val standingsByMemberId = data.summary.standings.associateBy { it.member.id }
+  val currency = data.activeGroup.currencySymbol
+  val mealRate = data.summary.mealRate
 
   val weekDays = (-3L..3L).map { offset -> selectedDateEpochDay + offset }
   val mealsByDay =
@@ -239,6 +243,7 @@ fun MealsScreen(
     } else {
       items(data.members, key = { it.id }) { member ->
         val entry = mealsForDate[member.id] ?: MealEntry(memberId = member.id, dateEpochDay = selectedDateEpochDay)
+        val standing = standingsByMemberId[member.id]
         val updatedByName =
           entry.updatedByUid.takeIf { it.isNotBlank() }?.let { uid ->
             MessCalculator.resolveActorName(
@@ -251,11 +256,25 @@ fun MealsScreen(
         MemberMealCard(
           member = member,
           entry = entry,
+          standing = standing,
+          mealRate = mealRate,
+          currency = currency,
           updatedByName = updatedByName,
           isReadOnly = isClosed || !canEdit || member.isRemoved,
           onUpdate = { l, d, g ->
             onUpdateMeal(member.id, selectedDateEpochDay, l, d, g)
           },
+        )
+      }
+    }
+
+    if (data.summary.guestMealRecords.isNotEmpty()) {
+      item {
+        GuestMealEntriesSectionCard(
+          records = data.summary.guestMealRecords,
+          currency = currency,
+          mealRate = mealRate,
+          sectionTag = "meals_guest_entries_section",
         )
       }
     }
@@ -266,11 +285,15 @@ fun MealsScreen(
 private fun MemberMealCard(
   member: MessMember,
   entry: MealEntry,
+  standing: MemberStanding?,
+  mealRate: Double,
+  currency: String,
   updatedByName: String?,
   isReadOnly: Boolean,
   onUpdate: (Double, Double, Double) -> Unit,
 ) {
   val total = entry.totalMeals()
+  val memberDisplayName = member.name.ifBlank { "Unknown member" }
 
   LiquidGlassSurfaceCard(
     modifier = Modifier.fillMaxWidth(),
@@ -291,13 +314,13 @@ private fun MemberMealCard(
           modifier = Modifier.weight(1f),
         ) {
           MemberAvatar(
-            name = member.name,
+            name = memberDisplayName,
             photoBase64 = member.avatarBase64,
             size = 36.dp,
           )
           Column {
             Text(
-              text = member.name,
+              text = memberDisplayName,
               style = MaterialTheme.typography.titleMedium,
             )
             if (!updatedByName.isNullOrBlank()) {
@@ -368,8 +391,13 @@ private fun MemberMealCard(
         )
       }
 
+      val guestDayCost = entry.guestMealsCount() * mealRate
       MealStepperCell(
         label = "Guest",
+        subtitle =
+          if (entry.guestMealsCount() > 0.0) {
+            "Cost ${MessCalculator.formatAmount(guestDayCost, currency)} (${MessCalculator.formatGuestMealCount(entry.guestMealsCount())})"
+          } else null,
         value = entry.guestMeals,
         enabled = !isReadOnly,
         tagPrefix = "meal_g_${member.id}",
@@ -379,6 +407,18 @@ private fun MemberMealCard(
         },
         modifier = Modifier.fillMaxWidth(),
       )
+
+      if (standing != null) {
+        MemberMealBreakdownStrip(
+          ownMeals = standing.ownMeals,
+          guestMeals = standing.guestMeals,
+          totalMeals = standing.totalMeals,
+          totalCost = standing.totalPayable,
+          guestMealCost = standing.guestMealCost,
+          currency = currency,
+          testTagPrefix = "meals_member_${member.id}",
+        )
+      }
     }
   }
 }
@@ -391,6 +431,7 @@ private fun MealStepperCell(
   tagPrefix: String,
   onDelta: (Double) -> Unit,
   modifier: Modifier = Modifier,
+  subtitle: String? = null,
 ) {
   Surface(
     modifier = modifier,
@@ -406,6 +447,15 @@ private fun MealStepperCell(
         style = MaterialTheme.typography.labelSmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
       )
+      if (!subtitle.isNullOrBlank()) {
+        Text(
+          text = subtitle,
+          style = MaterialTheme.typography.labelSmall.merge(TabularNumberStyle),
+          color = MaterialTheme.colorScheme.primary,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
+      }
       Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
