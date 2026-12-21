@@ -71,6 +71,7 @@ class AuthSecurityTest {
 
   @After
   fun tearDown() {
+    runBlocking { LoginThrottlePreferences(context).clearGlobalLocksForTest() }
     Dispatchers.resetMain()
   }
 
@@ -105,13 +106,8 @@ class AuthSecurityTest {
     }
     composeRule.onNodeWithTag("auth_error_banner").assertTextContains("Email or password is incorrect", substring = true)
 
-    nowMs += 5_000L
     composeRule.onNodeWithTag("email_field").performScrollTo().performTextReplacement(unknownEmail)
     composeRule.onNodeWithTag("password_field").performScrollTo().performTextReplacement("wrongpass")
-    composeRule.waitUntil(5_000L) {
-      val nodes = composeRule.onAllNodesWithTag("email_auth_button").fetchSemanticsNodes()
-      nodes.singleOrNull()?.config?.contains(SemanticsProperties.Disabled) == false
-    }
     composeRule.onNodeWithTag("email_auth_button").performScrollTo().performClick()
     composeRule.waitUntil(3_000L) {
       composeRule.onAllNodesWithTag("auth_error_banner").fetchSemanticsNodes().isNotEmpty()

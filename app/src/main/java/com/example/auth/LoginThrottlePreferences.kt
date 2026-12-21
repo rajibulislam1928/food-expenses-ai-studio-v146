@@ -218,6 +218,7 @@ class LoginThrottlePreferences(
     namespace: String,
     forceLock: Boolean,
     maxAttempts: Int = LoginThrottlePolicy.MAX_FAILED_ATTEMPTS,
+    applyCooldown: Boolean = true,
   ): AccountThrottleState {
     val clean = LoginThrottlePolicy.normalizeEmail(email)
     if (clean.isBlank()) return AccountThrottleState()
@@ -226,13 +227,19 @@ class LoginThrottlePreferences(
     var nextState = AccountThrottleState()
     context.loginThrottleDataStore.edit { prefs ->
       val current = LoginThrottlePolicy.deserialize(prefs[key])
-      nextState =
+      val updated =
         LoginThrottlePolicy.recordFailure(
           state = current,
           nowMillis = now,
           forceLock = forceLock,
           maxAttempts = maxAttempts,
         )
+      nextState =
+        if (!applyCooldown && updated.lockedUntilMillis <= now) {
+          updated.copy(cooldownUntilMillis = 0L)
+        } else {
+          updated
+        }
       prefs[key] = LoginThrottlePolicy.serialize(nextState)
     }
     return nextState
@@ -255,7 +262,7 @@ class LoginThrottlePreferences(
 
   suspend fun checkSignIn(email: String): LoginCheckResult {
     val acct = checkBucket(email, "acct")
-    val global = checkBucket(GLOBAL_KEY, "global")
+    val global = checkBucket(GLOBAL_KEY, "global_signin")
     return mostRestrictive(acct, global)
   }
 
@@ -266,21 +273,22 @@ class LoginThrottlePreferences(
     val acctState = recordBucketFailure(email, "acct", forceLock)
     recordBucketFailure(
       email = GLOBAL_KEY,
-      namespace = "global",
+      namespace = "global_signin",
       forceLock = forceLock,
       maxAttempts = LoginThrottlePolicy.GLOBAL_MAX_FAILED_ATTEMPTS,
+      applyCooldown = false,
     )
     return acctState
   }
 
   suspend fun clearSignInFailures(email: String) {
     clearBucketFailures(email, "acct")
-    clearBucketFailures(GLOBAL_KEY, "global")
+    clearBucketFailures(GLOBAL_KEY, "global_signin")
   }
 
   suspend fun checkSignUp(email: String): LoginCheckResult {
     val signup = checkBucket(email, "signup")
-    val global = checkBucket(GLOBAL_KEY, "global")
+    val global = checkBucket(GLOBAL_KEY, "global_signup")
     return mostRestrictive(signup, global)
   }
 
@@ -291,16 +299,22 @@ class LoginThrottlePreferences(
     val state = recordBucketFailure(email, "signup", forceLock)
     recordBucketFailure(
       email = GLOBAL_KEY,
-      namespace = "global",
+      namespace = "global_signup",
       forceLock = forceLock,
       maxAttempts = LoginThrottlePolicy.GLOBAL_MAX_FAILED_ATTEMPTS,
+      applyCooldown = false,
     )
     return state
   }
 
   suspend fun clearSignUpFailures(email: String) {
     clearBucketFailures(email, "signup")
-    clearBucketFailures(GLOBAL_KEY, "global")
+    clearBucketFailures(GLOBAL_KEY, "global_signup")
+  }
+
+  internal suspend fun clearGlobalLocksForTest() {
+    clearBucketFailures(GLOBAL_KEY, "global_signin")
+    clearBucketFailures(GLOBAL_KEY, "global_signup")
   }
 
   suspend fun checkInviteJoin(uid: String): LoginCheckResult =
