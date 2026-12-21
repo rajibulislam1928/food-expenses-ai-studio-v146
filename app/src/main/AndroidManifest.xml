@@ -43,7 +43,14 @@
         <receiver
             android:name="androidx.work.impl.diagnostics.DiagnosticsReceiver"
             android:exported="false"
-            tools:node="merge" />
+            tools:node="merge"
+            tools:replace="android:exported" />
+
+        <receiver
+            android:name="androidx.profileinstaller.ProfileInstallReceiver"
+            android:exported="false"
+            tools:node="merge"
+            tools:replace="android:exported" />
     </application>
 
 </manifest>

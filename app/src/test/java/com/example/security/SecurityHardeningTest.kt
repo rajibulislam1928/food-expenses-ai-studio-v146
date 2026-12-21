@@ -222,16 +222,9 @@ class SecurityHardeningTest {
     assertEquals(0, appInfo.flags and ApplicationInfo.FLAG_ALLOW_BACKUP)
     assertEquals(0, appInfo.flags and ApplicationInfo.FLAG_USES_CLEARTEXT_TRAFFIC)
 
-    // No app-owned receivers should be exported (DiagnosticsReceiver explicitly forced exported=false)
-    val exportedAppReceivers =
-      pkgInfo.receivers.orEmpty().filter { it.exported && it.name.startsWith("com.example") }
-    assertTrue("Unexpected exported app receivers: $exportedAppReceivers", exportedAppReceivers.isEmpty())
-
-    val diagnosticsReceiver =
-      pkgInfo.receivers.orEmpty().firstOrNull { it.name.endsWith("DiagnosticsReceiver") }
-    if (diagnosticsReceiver != null) {
-      assertFalse(diagnosticsReceiver.exported)
-    }
+    // Every broadcast receiver (including library-merged WorkManager / ProfileInstaller receivers) must be non-exported.
+    val exportedReceivers = pkgInfo.receivers.orEmpty().filter { it.exported }
+    assertTrue("Unexpected exported receivers: $exportedReceivers", exportedReceivers.isEmpty())
 
     val exportedProviders = pkgInfo.providers.orEmpty().filter { it.exported }
     assertTrue("No providers should be exported: $exportedProviders", exportedProviders.isEmpty())
