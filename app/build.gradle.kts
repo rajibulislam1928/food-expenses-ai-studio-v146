@@ -72,6 +72,11 @@ android {
 googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.WARN }
 
 dependencies {
+  constraints {
+    implementation(libs.guava) {
+      because("Upgrade transitive Guava >= 33.7.2-android to remediate GHSA-xxph-c9ww-hj94")
+    }
+  }
   implementation(platform(libs.androidx.compose.bom))
   implementation(platform(libs.firebase.bom))
   implementation(libs.androidx.activity.compose)
