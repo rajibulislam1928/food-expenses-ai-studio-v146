@@ -35,12 +35,14 @@ import java.time.LocalDate
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
+import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -203,14 +205,24 @@ class AuthSecurityTest {
         throttlePreferences = throttle,
       )
 
-    repeat(LoginThrottlePolicy.MAX_INVITE_FAILED_ATTEMPTS) {
+    repeat(LoginThrottlePolicy.MAX_INVITE_FAILED_ATTEMPTS) { idx ->
       nowMs += 20_000L
       vm.joinMessGroup("ZXCV23", "Tester")
+      withTimeout(5_000L) {
+        while (repo.joinCalls < idx + 1 || throttle.checkInviteJoin(uid) is LoginCheckResult.Allowed) {
+          delay(20L)
+        }
+      }
     }
     assertEquals(LoginThrottlePolicy.MAX_INVITE_FAILED_ATTEMPTS, repo.joinCalls)
 
     // 6th call must be blocked locally without calling Firestore repository again
     vm.joinMessGroup("ZXCV24", "Tester")
+    withTimeout(5_000L) {
+      while (vm.snackbarMessage.value?.contains("Too many wrong invite codes") != true) {
+        delay(20L)
+      }
+    }
     assertEquals(LoginThrottlePolicy.MAX_INVITE_FAILED_ATTEMPTS, repo.joinCalls)
     assertTrue(vm.snackbarMessage.value?.contains("Too many wrong invite codes") == true)
 
