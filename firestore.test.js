@@ -1267,3 +1267,198 @@ test("Read (get/list) rules never call existsAfter or getAfter", () => {
     }
   }
 });
+
+test("Security Audit: anonymous sessions, legacy IDOR, cross-group access, and invalid inputs are rejected", async () => {
+  // Anonymous auth token must be rejected everywhere even with a UID present
+  const anonDb = testEnv.authenticatedContext("anon_uid_1", {
+    firebase: { sign_in_provider: "anonymous" },
+  }).firestore();
+  await assertFails(anonDb.collection("users").doc("anon_uid_1").get());
+  await assertFails(
+    anonDb.collection("messGroups").doc("anon_group").set({
+      name: "Anon Mess",
+      ownerUid: "anon_uid_1",
+      memberUids: ["anon_uid_1"],
+      inviteCode: "ANON12",
+      currencySymbol: "৳",
+      cycleMode: "MONTHLY",
+      createdAt: pastTimestamp(),
+      updatedAt: pastTimestamp(),
+    })
+  );
+
+  // Seed two separate groups: group_a (Alice + Bob) and group_b (Charlie), plus an uninitialized legacy group
+  await testEnv.withSecurityRulesDisabled(async (admin) => {
+    const db = admin.firestore();
+    await db.collection("messGroups").doc("group_a").set({
+      name: "Alpha Mess",
+      ownerUid: ALICE_UID,
+      memberUids: [ALICE_UID, BOB_UID],
+      inviteCode: "ALPH12",
+      currencySymbol: "৳",
+      cycleMode: "MONTHLY",
+      activeCycleId: "c_open",
+      createdAt: pastTimestamp(),
+      updatedAt: pastTimestamp(),
+    });
+    await db.collection("messGroups").doc("group_a").collection("cycles").doc("c_open").set({
+      groupId: "group_a",
+      memberUids: [ALICE_UID, BOB_UID],
+      label: "Nov 2026",
+      cycleType: "MONTHLY",
+      startDateEpochDay: 20758, // 2026-11-01
+      endDateEpochDay: 20787,   // 2026-11-30
+      status: "ACTIVE",
+      createdByUid: ALICE_UID,
+      createdAt: pastTimestamp(),
+      updatedAt: pastTimestamp(),
+    });
+    await db.collection("messGroups").doc("group_b").set({
+      name: "Beta Mess",
+      ownerUid: CHARLIE_UID,
+      memberUids: [CHARLIE_UID],
+      editorUids: [CHARLIE_UID],
+      editPermissionsInitialized: true,
+      inviteCode: "BETA12",
+      currencySymbol: "৳",
+      cycleMode: "MONTHLY",
+      activeCycleId: "c_beta",
+      createdAt: pastTimestamp(),
+      updatedAt: pastTimestamp(),
+    });
+    await db.collection("messGroups").doc("group_b").collection("transactions").doc("tx_beta").set({
+      groupId: "group_b",
+      cycleId: "c_beta",
+      memberUids: [CHARLIE_UID],
+      type: "BAZAAR",
+      title: "Secret Beta Rice",
+      amount: 300,
+      paidByMemberId: "m_c",
+      dateEpochDay: 20768,
+      createdByUid: CHARLIE_UID,
+      createdAt: pastTimestamp(),
+      updatedAt: pastTimestamp(),
+    });
+  });
+
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const charlieDb = testEnv.authenticatedContext(CHARLIE_UID).firestore();
+
+  // Outsider Charlie must NOT mutate uninitialized legacy group_a's activeCycleId via Action B IDOR
+  await assertFails(
+    charlieDb.collection("messGroups").doc("group_a").update({
+      activeCycleId: "c_hijacked",
+      updatedAt: pastTimestamp(),
+    })
+  );
+
+  // Member Alice of group_a must NOT read or write group_b by guessing group/document IDs
+  await assertFails(aliceDb.collection("messGroups").doc("group_b").get());
+  await assertFails(aliceDb.collection("messGroups").doc("group_b").collection("transactions").doc("tx_beta").get());
+  await assertFails(aliceDb.collection("messGroups").doc("group_b").collection("transactions").get());
+
+  // Dec 8 (20795) inside Nov cycle remains allowed (v1.4.23 flexibility inside active cycle window)
+  const validMealRef = aliceDb.collection("messGroups").doc("group_a").collection("mealEntries").doc("c_open_20795_m1");
+  await assertSucceeds(
+    validMealRef.set({
+      groupId: "group_a",
+      cycleId: "c_open",
+      memberUids: [ALICE_UID, BOB_UID],
+      memberId: "m1",
+      dateEpochDay: 20795,
+      lunch: 1,
+      dinner: 1,
+      guestMeals: 2,
+      updatedByUid: ALICE_UID,
+      createdAt: pastTimestamp(),
+      updatedAt: pastTimestamp(),
+    })
+  );
+
+  // Out-of-range dates, negative meals, excess guest counts, control chars, invalid IDs, and bad activeGroupId rejected
+  await assertFails(
+    aliceDb.collection("messGroups").doc("group_a").collection("mealEntries").doc("c_open_5_m1").set({
+      groupId: "group_a",
+      cycleId: "c_open",
+      memberUids: [ALICE_UID, BOB_UID],
+      memberId: "m1",
+      dateEpochDay: 5,
+      lunch: 1,
+      dinner: 1,
+      guestMeals: 0,
+      updatedByUid: ALICE_UID,
+      createdAt: pastTimestamp(),
+      updatedAt: pastTimestamp(),
+    })
+  );
+  await assertFails(
+    aliceDb.collection("messGroups").doc("group_a").collection("mealEntries").doc("c_open_20795_m_neg").set({
+      groupId: "group_a",
+      cycleId: "c_open",
+      memberUids: [ALICE_UID, BOB_UID],
+      memberId: "m1",
+      dateEpochDay: 20795,
+      lunch: -1,
+      dinner: 1,
+      guestMeals: 0,
+      updatedByUid: ALICE_UID,
+      createdAt: pastTimestamp(),
+      updatedAt: pastTimestamp(),
+    })
+  );
+  await assertFails(
+    aliceDb.collection("messGroups").doc("group_a").collection("mealEntries").doc("c_open_20795_m_huge_guest").set({
+      groupId: "group_a",
+      cycleId: "c_open",
+      memberUids: [ALICE_UID, BOB_UID],
+      memberId: "m1",
+      dateEpochDay: 20795,
+      lunch: 1,
+      dinner: 1,
+      guestMeals: 100,
+      updatedByUid: ALICE_UID,
+      createdAt: pastTimestamp(),
+      updatedAt: pastTimestamp(),
+    })
+  );
+  await assertFails(
+    aliceDb.collection("messGroups").doc("group_a").collection("transactions").doc("tx_bad_ctrl").set({
+      groupId: "group_a",
+      cycleId: "c_open",
+      memberUids: [ALICE_UID, BOB_UID],
+      type: "BAZAAR",
+      title: "Bad\u0007Title",
+      amount: 100,
+      paidByMemberId: "m1",
+      dateEpochDay: 20795,
+      createdByUid: ALICE_UID,
+      createdAt: pastTimestamp(),
+      updatedAt: pastTimestamp(),
+    })
+  );
+  await assertFails(
+    aliceDb.collection("messGroups").doc("group_a").collection("transactions").doc("tx_bad_amt").set({
+      groupId: "group_a",
+      cycleId: "c_open",
+      memberUids: [ALICE_UID, BOB_UID],
+      type: "BAZAAR",
+      title: "Zero Rice",
+      amount: 0,
+      paidByMemberId: "m1",
+      dateEpochDay: 20795,
+      createdByUid: ALICE_UID,
+      createdAt: pastTimestamp(),
+      updatedAt: pastTimestamp(),
+    })
+  );
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      displayName: "Alice",
+      email: "alice@example.com",
+      activeGroupId: "bad.id/with/slash",
+      createdAt: pastTimestamp(),
+      updatedAt: pastTimestamp(),
+    })
+  );
+});

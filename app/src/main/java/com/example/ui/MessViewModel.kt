@@ -7,6 +7,9 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.BuildConfig
 import com.example.auth.GoogleSignInOutcome
+import com.example.auth.LoginCheckResult
+import com.example.auth.LoginThrottlePolicy
+import com.example.auth.LoginThrottlePreferences
 import com.example.auth.isGoogleProviderLinked
 import com.example.auth.signInOrSwitchWithGoogle as performGoogleSignInOrSwitch
 import com.example.data.AndroidNetworkConnectivityProvider
@@ -51,6 +54,8 @@ import com.example.domain.MessCalculator
 import com.example.notifications.AppVisibilityTracker
 import com.example.notifications.MessBackgroundSyncWorker
 import com.example.notifications.MessNotificationHelper
+import com.example.security.MessInputValidator
+import com.example.security.SecurityAuditLogger
 import com.example.update.ApkInstallOutcome
 import com.example.update.AppUpdateCheckResult
 import com.example.update.AppUpdateReleaseInfo
@@ -184,7 +189,11 @@ class MessViewModel(
   private val appVersionName: String = BuildConfig.VERSION_NAME,
   networkProvider: NetworkConnectivityProvider? = null,
   pendingSyncStore: PendingSyncStore? = null,
+  throttlePreferences: LoginThrottlePreferences? = null,
 ) : ViewModel() {
+
+  private val inviteThrottle: LoginThrottlePreferences? =
+    throttlePreferences ?: applicationContext?.let { LoginThrottlePreferences(it) }
 
   private val connectivityProvider: NetworkConnectivityProvider =
     networkProvider
@@ -294,7 +303,7 @@ class MessViewModel(
   init {
     viewModelScope.launch {
       repository.ensureUserProfile(userDisplayName, userEmail).onFailure { err ->
-        Log.w(TAG, "Profile ensure warning: ${err.message}")
+        Log.w(TAG, "Profile ensure warning: ${SecurityAuditLogger.redactSensitiveText(err.javaClass.simpleName)}")
       }
       notificationPreferences?.ensureBaselineInitialized()
       if (applicationContext != null) {
@@ -437,7 +446,7 @@ class MessViewModel(
         val firestoreError = error.unwrapFirestoreException()
         if (firestoreError == null && error is CancellationException) throw error
         val rootError = firestoreError ?: error
-        Log.w(TAG, "Error observing mess data", rootError)
+        Log.w(TAG, "Error observing mess data: ${rootError.javaClass.simpleName}")
         emit(MessUiState.Error(formatFirestoreActionError(rootError, "Sync mess ledger")))
       }
       .stateIn(
@@ -760,19 +769,22 @@ class MessViewModel(
     initialMembersCsv: String,
     onSuccess: () -> Unit = {},
   ) {
+    val cleanName = MessInputValidator.sanitizeSingleLine(name, 80)
+    val cleanCreator = MessInputValidator.sanitizeSingleLine(creatorMemberName, 60)
+    val cleanCurrency = MessInputValidator.sanitizeSingleLine(currencySymbol, 6).ifBlank { "৳" }
     viewModelScope.launch {
       _isBusy.value = true
       val extras =
         initialMembersCsv
           .split(",", "\n")
-          .map { it.trim() }
+          .map { MessInputValidator.sanitizeSingleLine(it, 60) }
           .filter { it.isNotEmpty() }
       val result =
         repository.createMessGroup(
-          name = name,
-          currencySymbol = currencySymbol,
+          name = cleanName,
+          currencySymbol = cleanCurrency,
           cycleMode = cycleMode,
-          creatorMemberName = creatorMemberName,
+          creatorMemberName = cleanCreator,
           initialMemberNames = extras,
         )
       _isBusy.value = false
@@ -782,7 +794,9 @@ class MessViewModel(
           onSuccess()
         }
         .onFailure { err ->
-          _snackbarMessage.value = err.localizedMessage ?: "Failed to create mess group."
+          _snackbarMessage.value =
+            SecurityAuditLogger.redactSensitiveText(err.localizedMessage)
+              .ifBlank { "Failed to create mess group." }
         }
     }
   }
@@ -792,17 +806,55 @@ class MessViewModel(
     memberDisplayName: String,
     onSuccess: () -> Unit = {},
   ) {
+    val cleanName = MessInputValidator.sanitizeSingleLine(memberDisplayName, 60).ifBlank { "Member" }
     viewModelScope.launch {
+      when (val gate = inviteThrottle?.checkInviteJoin(currentUserId)) {
+        is LoginCheckResult.Locked -> {
+          val waitText = LoginThrottlePolicy.formatRemainingDuration(gate.remainingMillis)
+          _snackbarMessage.value =
+            "Too many wrong invite codes (${LoginThrottlePolicy.MAX_INVITE_FAILED_ATTEMPTS}). Wait $waitText before trying again."
+          return@launch
+        }
+        is LoginCheckResult.Throttled -> {
+          val waitText = LoginThrottlePolicy.formatRemainingDuration(gate.remainingMillis)
+          _snackbarMessage.value = "Please wait $waitText before retrying the invite code."
+          return@launch
+        }
+        LoginCheckResult.Allowed, null -> Unit
+      }
+
+      val validatedCode =
+        runCatching { MessInputValidator.requireValidInviteCode(inviteCode) }.getOrElse { err ->
+          _snackbarMessage.value = err.localizedMessage ?: "Invite code must be 6 letters or digits."
+          return@launch
+        }
+
       _isBusy.value = true
-      val result = repository.joinMessGroupByInviteCode(inviteCode, memberDisplayName)
+      val result = repository.joinMessGroupByInviteCode(validatedCode, cleanName)
       _isBusy.value = false
       result
         .onSuccess {
+          inviteThrottle?.clearInviteJoinFailures(currentUserId)
           _snackbarMessage.value = "Joined mess group!"
           onSuccess()
         }
         .onFailure { err ->
-          _snackbarMessage.value = err.localizedMessage ?: "Invalid or expired invite code."
+          val updated = inviteThrottle?.recordInviteJoinFailure(currentUserId)
+          if (updated != null) {
+            SecurityAuditLogger.logInviteFailure(
+              uid = currentUserId,
+              locked = updated.lockedUntilMillis > 0L,
+              attemptCount = updated.failedCount,
+            )
+            if (updated.lockedUntilMillis > 0L) {
+              _snackbarMessage.value =
+                "Too many wrong invite codes. Try again in ${LoginThrottlePolicy.formatRemainingDuration(LoginThrottlePolicy.LOCKOUT_DURATION_MS)}."
+              return@onFailure
+            }
+          }
+          _snackbarMessage.value =
+            SecurityAuditLogger.redactSensitiveText(err.localizedMessage)
+              .ifBlank { "Invalid or expired invite code." }
         }
     }
   }
@@ -859,7 +911,7 @@ class MessViewModel(
   }
 
   fun updateMyProfileName(newName: String) {
-    val cleanName = newName.trim().replace(Regex("\\s+"), " ").take(60)
+    val cleanName = MessInputValidator.sanitizeSingleLine(newName, 60)
     if (cleanName.isEmpty()) {
       _snackbarMessage.value = "Member name cannot be empty."
       return
@@ -1348,15 +1400,20 @@ class MessViewModel(
     dateEpochDay: Long,
   ) {
     val (data, cycle) = requireEditableContext() ?: return
-    val cleanTitle = title.trim().take(100)
+    val cleanTitle = MessInputValidator.sanitizeSingleLine(title, 100)
     if (cleanTitle.isEmpty()) {
       _snackbarMessage.value = "Description cannot be empty."
       return
     }
-    if (amount <= 0.0 || amount > 10_000_000.0) {
+    if (!amount.isFinite() || amount <= 0.0 || amount > 10_000_000.0) {
       _snackbarMessage.value = "Amount must be greater than zero."
       return
     }
+    val safeDate =
+      runCatching { MessInputValidator.validateEpochDay(dateEpochDay) }.getOrElse { err ->
+        _snackbarMessage.value = err.localizedMessage ?: "Selected date is invalid."
+        return
+      }
     val actorName = currentActorName(data.members)
     val payerLabel = resolvePayerLabel(data.members, paidByMemberId)
     val op =
@@ -1365,10 +1422,10 @@ class MessViewModel(
         cycleId = cycle.id,
         typeName = type.name,
         title = cleanTitle,
-        notes = notes.trim().take(300),
+        notes = MessInputValidator.sanitizeNotes(notes, 300),
         amount = amount,
         paidByMemberId = paidByMemberId,
-        dateEpochDay = dateEpochDay,
+        dateEpochDay = safeDate,
         actorName = actorName,
         targetMemberName = payerLabel,
       )
@@ -1426,12 +1483,17 @@ class MessViewModel(
     val (data, cycle) = requireEditableContext() ?: return
     val validItems =
       items
-        .map { it.copy(title = it.title.trim().take(100)) }
-        .filter { it.title.isNotEmpty() && it.amount > 0.0 && it.amount <= 10_000_000.0 }
+        .map { it.copy(title = MessInputValidator.sanitizeSingleLine(it.title, 100)) }
+        .filter { it.title.isNotEmpty() && it.amount.isFinite() && it.amount > 0.0 && it.amount <= 10_000_000.0 }
     if (validItems.isEmpty()) {
       _snackbarMessage.value = "Add at least one bazaar item with an amount."
       return
     }
+    val safeDate =
+      runCatching { MessInputValidator.validateEpochDay(dateEpochDay) }.getOrElse { err ->
+        _snackbarMessage.value = err.localizedMessage ?: "Selected date is invalid."
+        return
+      }
     val total = validItems.sumOf { it.amount }
     val actorName = currentActorName(data.members)
     val payerLabel = resolvePayerLabel(data.members, paidByMemberId)
@@ -1440,9 +1502,9 @@ class MessViewModel(
         groupId = data.activeGroup.id,
         cycleId = cycle.id,
         items = validItems,
-        sharedNotes = sharedNotes.trim().take(300),
+        sharedNotes = MessInputValidator.sanitizeNotes(sharedNotes, 300),
         paidByMemberId = paidByMemberId,
-        dateEpochDay = dateEpochDay,
+        dateEpochDay = safeDate,
         actorName = actorName,
         targetMemberName = payerLabel,
       )
@@ -1682,7 +1744,7 @@ class MessViewModel(
     viewModelScope.launch {
       _isBusy.value = true
       repository.regenerateInviteCode(data.activeGroup)
-        .onSuccess { code -> _snackbarMessage.value = "Invite code updated to $code" }
+        .onSuccess { _snackbarMessage.value = "Invite code rotated. Share the new code from Ledger." }
         .onFailure { err -> _snackbarMessage.value = err.localizedMessage ?: "Could not rotate invite code." }
       _isBusy.value = false
     }
@@ -1782,7 +1844,7 @@ class MessViewModel(
           _snackbarMessage.value = "Download cancelled"
           throw cancel
         } catch (err: Throwable) {
-          Log.w(TAG, "Direct download failed", err)
+          Log.w(TAG, "Direct download failed: ${err.javaClass.simpleName}")
           _downloadState.value =
             DownloadUiState.Failed(
               format = format,
@@ -1858,7 +1920,7 @@ class MessViewModel(
           _snackbarMessage.value = "Download cancelled"
           throw cancel
         } catch (err: Throwable) {
-          Log.w(TAG, "SAF download failed", err)
+          Log.w(TAG, "SAF download failed: ${err.javaClass.simpleName}")
           _downloadState.value =
             DownloadUiState.Failed(
               format = format,

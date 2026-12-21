@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag_name:
-        description: 'Release tag name (e.g. v1.4.25)'
+        description: 'Release tag name (e.g. v1.4.26)'
         required: true
-        default: 'v1.4.25'
+        default: 'v1.4.26'
 
 permissions:
   contents: write
@@ -36,10 +36,10 @@ jobs:
             yes | "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
           fi
 
-      - name: Set up Gradle 9.3.1
+      - name: Set up Gradle 9.6.0
         uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: '9.3.1'
+          gradle-version: '9.6.0'
 
       - name: Determine Release Tag
         id: tag_info
@@ -107,10 +107,71 @@ jobs:
               --tests "com.example.domain.*" \
               --tests "com.example.notifications.*" \
               --tests "com.example.data.repository.MessRepositoryCycleBoundsTest" \
+              --tests "com.example.security.*" \
               --tests "com.example.update.*" \
               --tests "com.example.ui.*"
           }
           run_unit_tests || (echo "Retrying tests once in case of transient Maven artifact download failure..." && run_unit_tests)
+
+      - name: Check release dependency graph against OSV vulnerability DB
+        shell: bash
+        run: |
+          set -euo pipefail
+          gradle --no-daemon :app:dependencies --configuration releaseRuntimeClasspath > "$RUNNER_TEMP/deps.txt"
+          python3 - "$RUNNER_TEMP/deps.txt" <<'PYTHON'
+          import json
+          import re
+          import sys
+          import urllib.request
+
+          deps = set()
+          pat = re.compile(r"---\s+([A-Za-z0-9._-]+:[A-Za-z0-9._-]+)(?::([^ \n(]+))?(?:\s+->\s+([^ \n(*{\]]+))?")
+          with open(sys.argv[1], encoding="utf-8") as f:
+              for line in f:
+                  if "(c)" in line or "FAILED" in line or "project :" in line:
+                      continue
+                  m = pat.search(line)
+                  if not m:
+                      continue
+                  ga = m.group(1)
+                  ver = (m.group(3) or m.group(2) or "").strip()
+                  if not ver or ver.startswith("{"):
+                      continue
+                  ver = ver.split()[0].rstrip(")")
+                  if ":" in ver:
+                      continue
+                  deps.add((ga, ver))
+
+          sorted_deps = sorted(deps)
+          print(f"Scanning {len(sorted_deps)} resolved releaseRuntimeClasspath Maven coordinates via OSV...")
+          findings = []
+          for i in range(0, len(sorted_deps), 500):
+              chunk = sorted_deps[i:i + 500]
+              payload = json.dumps({
+                  "queries": [
+                      {"package": {"ecosystem": "Maven", "name": ga}, "version": ver}
+                      for ga, ver in chunk
+                  ]
+              }).encode("utf-8")
+              req = urllib.request.Request(
+                  "https://api.osv.dev/v1/querybatch",
+                  data=payload,
+                  headers={"Content-Type": "application/json"},
+              )
+              with urllib.request.urlopen(req, timeout=20) as resp:
+                  res = json.loads(resp.read().decode("utf-8"))
+              for (ga, ver), entry in zip(chunk, res.get("results", [])):
+                  vulns = entry.get("vulns") or []
+                  if vulns:
+                      ids = [v.get("id", "?") for v in vulns]
+                      findings.append((ga, ver, ids))
+
+          if findings:
+              for ga, ver, ids in findings:
+                  print(f"VULNERABLE: {ga}:{ver} -> {', '.join(ids)}")
+              sys.exit(1)
+          print(f"OSV dependency audit passed: 0 known vulnerabilities across {len(sorted_deps)} artifacts.")
+          PYTHON
 
       - name: Run Firestore rules and emulator repository tests
         shell: bash
@@ -290,6 +351,7 @@ jobs:
           retention-days: 7
 
       - name: Publish GitHub Release
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.tag_info.outputs.tag }}

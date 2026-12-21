@@ -10,7 +10,10 @@ service cloud.firestore {
 
     // 2. Hardened Global Helpers
     function isSignedIn() {
-      return request.auth != null;
+      return request.auth != null &&
+             isValidId(request.auth.uid) &&
+             (!('firebase' in request.auth.token) ||
+              request.auth.token.firebase.sign_in_provider != 'anonymous');
     }
 
     function incoming() {
@@ -66,9 +69,11 @@ service cloud.firestore {
 
     function canEditMealsAndExpenses(groupId) {
       let group = groupData(groupId);
-      return isSignedIn() && (request.auth.uid == group.ownerUid ||
-             !('editPermissionsInitialized' in group) || !group.editPermissionsInitialized ||
-             request.auth.uid in group.editorUids);
+      return isSignedIn() &&
+             (request.auth.uid in group.memberUids) &&
+             (request.auth.uid == group.ownerUid ||
+              !('editPermissionsInitialized' in group) || !group.editPermissionsInitialized ||
+              request.auth.uid in group.editorUids);
     }
 
     // Keep the manager enabled through every group permission/member transition.
@@ -91,6 +96,34 @@ service cloud.firestore {
 
     function isValidId(id) {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidOptionalId(id) {
+      return id == null || id == '' || isValidId(id);
+    }
+
+    function isCleanText(val, minLen, maxLen) {
+      return val is string &&
+             val.size() >= minLen &&
+             val.size() <= maxLen &&
+             !val.matches('(?s).*[\\x00-\\x1f\\x7f].*');
+    }
+
+    function isCleanMultilineText(val, maxLen) {
+      return val is string &&
+             val.size() <= maxLen &&
+             !val.matches('(?s).*[\\x00-\\x09\\x0b-\\x1f\\x7f].*');
+    }
+
+    function isValidEpochDay(day) {
+      return day is int && day >= 10957 && day <= 47482;
+    }
+
+    function isDateWithinCycleWindow(groupId, cycleId, day) {
+      let cyclePath = /databases/$(database)/documents/messGroups/$(groupId)/cycles/$(cycleId);
+      return !existsAfter(cyclePath) ||
+             (day >= getAfter(cyclePath).data.startDateEpochDay - 365 &&
+              day <= getAfter(cyclePath).data.endDateEpochDay + 365);
     }
 
     function isValidInviteCode(code) {
@@ -118,9 +151,9 @@ service cloud.firestore {
       return data.keys().hasAll(['userId', 'displayName', 'email', 'createdAt', 'updatedAt']) &&
              data.keys().hasOnly(['userId', 'displayName', 'email', 'activeGroupId', 'createdAt', 'updatedAt']) &&
              data.userId == userId &&
-             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
-             data.email is string && data.email.size() <= 120 &&
-             (!('activeGroupId' in data) || data.activeGroupId == null || (data.activeGroupId is string && data.activeGroupId.size() <= 128)) &&
+             isCleanText(data.displayName, 1, 80) &&
+             isCleanText(data.email, 0, 120) &&
+             (!('activeGroupId' in data) || isValidOptionalId(data.activeGroupId)) &&
              isValidTimestamps(data);
     }
 
@@ -129,7 +162,7 @@ service cloud.firestore {
              data.keys().hasOnly(['inviteCode', 'groupId', 'groupName', 'ownerUid', 'createdAt']) &&
              data.inviteCode == code &&
              isValidId(data.groupId) &&
-             data.groupName is string && data.groupName.size() >= 1 && data.groupName.size() <= 80 &&
+             isCleanText(data.groupName, 1, 80) &&
              isValidId(data.ownerUid) &&
              data.createdAt is timestamp && data.createdAt <= request.time;
     }
@@ -137,16 +170,16 @@ service cloud.firestore {
     function isValidMessGroup(data) {
       return data.keys().hasAll(['name', 'ownerUid', 'memberUids', 'inviteCode', 'currencySymbol', 'cycleMode', 'createdAt', 'updatedAt']) &&
              data.keys().hasOnly(['name', 'ownerUid', 'memberUids', 'inviteCode', 'currencySymbol', 'cycleMode', 'breakfastWeight', 'weekStartDay', 'customWeekStartEpochDay', 'activeCycleId', 'editorUids', 'editPermissionsInitialized', 'blockedUids', 'createdAt', 'updatedAt']) &&
-             data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+             isCleanText(data.name, 1, 80) &&
              isValidId(data.ownerUid) &&
              isValidMemberUidsList(data.memberUids) &&
              isValidInviteCode(data.inviteCode) &&
-             data.currencySymbol is string && data.currencySymbol.size() >= 1 && data.currencySymbol.size() <= 6 &&
+             isCleanText(data.currencySymbol, 1, 6) &&
              data.cycleMode in ['MONTHLY', 'WEEKLY'] &&
              (!('weekStartDay' in data) || (data.weekStartDay is int && data.weekStartDay >= 1 && data.weekStartDay <= 7)) &&
              (!('customWeekStartEpochDay' in data) || (data.customWeekStartEpochDay is int && data.customWeekStartEpochDay >= -1)) &&
              (!('breakfastWeight' in data) || (data.breakfastWeight is number && data.breakfastWeight > 0 && data.breakfastWeight <= 2.0)) &&
-             (!('activeCycleId' in data) || data.activeCycleId == null || (data.activeCycleId is string && data.activeCycleId.size() <= 128)) &&
+             (!('activeCycleId' in data) || isValidOptionalId(data.activeCycleId)) &&
              (!('editorUids' in data) || (data.editorUids is list && data.editorUids.size() <= 50 && data.memberUids.hasAll(data.editorUids))) &&
              (!('editPermissionsInitialized' in data) || data.editPermissionsInitialized is bool) &&
              (!('blockedUids' in data) || (data.blockedUids is list && data.blockedUids.size() <= 100 && !data.blockedUids.hasAny(data.memberUids))) &&
@@ -158,10 +191,10 @@ service cloud.firestore {
              data.keys().hasOnly(['groupId', 'memberUids', 'label', 'cycleType', 'startDateEpochDay', 'endDateEpochDay', 'status', 'createdByUid', 'createdAt', 'updatedAt']) &&
              data.groupId == groupId &&
              isValidMemberUidsList(data.memberUids) &&
-             data.label is string && data.label.size() >= 1 && data.label.size() <= 60 &&
+             isCleanText(data.label, 1, 60) &&
              data.cycleType in ['MONTHLY', 'WEEKLY'] &&
-             data.startDateEpochDay is int &&
-             data.endDateEpochDay is int &&
+             isValidEpochDay(data.startDateEpochDay) &&
+             isValidEpochDay(data.endDateEpochDay) &&
              data.endDateEpochDay >= data.startDateEpochDay &&
              data.status in ['ACTIVE', 'CLOSED'] &&
              isValidId(data.createdByUid) &&
@@ -173,8 +206,8 @@ service cloud.firestore {
              data.keys().hasOnly(['groupId', 'memberUids', 'name', 'linkedUid', 'avatarBase64', 'role', 'isActive', 'isRemoved', 'canEditMealsAndExpenses', 'createdAt', 'updatedAt']) &&
              data.groupId == groupId &&
              isValidMemberUidsList(data.memberUids) &&
-             data.name is string && data.name.size() >= 1 && data.name.size() <= 60 &&
-             (!('linkedUid' in data) || data.linkedUid == null || (data.linkedUid is string && data.linkedUid.size() <= 128)) &&
+             isCleanText(data.name, 1, 60) &&
+             (!('linkedUid' in data) || isValidOptionalId(data.linkedUid)) &&
              (!('avatarBase64' in data) || data.avatarBase64 == null || (data.avatarBase64 is string && data.avatarBase64.size() <= 90000 && (data.avatarBase64 == '' || data.avatarBase64.matches('^[A-Za-z0-9+/=]+$')))) &&
              data.role in ['MANAGER', 'MEMBER'] &&
              data.isActive is bool &&
@@ -190,7 +223,7 @@ service cloud.firestore {
              isValidId(data.cycleId) &&
              isValidMemberUidsList(data.memberUids) &&
              isValidId(data.memberId) &&
-             data.dateEpochDay is int &&
+             isValidEpochDay(data.dateEpochDay) &&
              (!('breakfast' in data) || (data.breakfast is number && data.breakfast >= 0 && data.breakfast <= 20)) &&
              data.lunch is number && data.lunch >= 0 && data.lunch <= 20 &&
              data.dinner is number && data.dinner >= 0 && data.dinner <= 20 &&
@@ -206,11 +239,11 @@ service cloud.firestore {
              isValidId(data.cycleId) &&
              isValidMemberUidsList(data.memberUids) &&
              data.type in ['BAZAAR', 'FIXED_UTILITY', 'DEPOSIT', 'SETTLEMENT'] &&
-             data.title is string && data.title.size() >= 1 && data.title.size() <= 100 &&
-             (!('notes' in data) || data.notes == null || (data.notes is string && data.notes.size() <= 300)) &&
+             isCleanText(data.title, 1, 100) &&
+             (!('notes' in data) || data.notes == null || isCleanMultilineText(data.notes, 300)) &&
              data.amount is number && data.amount > 0 && data.amount <= 10000000 &&
              isValidId(data.paidByMemberId) &&
-             data.dateEpochDay is int &&
+             isValidEpochDay(data.dateEpochDay) &&
              isValidId(data.createdByUid) &&
              isValidTimestamps(data);
     }
@@ -224,11 +257,11 @@ service cloud.firestore {
              data.category in ['MEAL', 'EXPENSE'] &&
              data.action in ['ADDED', 'UPDATED', 'REMOVED'] &&
              isValidId(data.actorUid) &&
-             data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 80 &&
-             (!('targetMemberName' in data) || data.targetMemberName == null || (data.targetMemberName is string && data.targetMemberName.size() <= 80)) &&
-             data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
-             data.changeDetail is string && data.changeDetail.size() >= 1 && data.changeDetail.size() <= 240 &&
-             data.dateEpochDay is int &&
+             isCleanText(data.actorName, 1, 80) &&
+             (!('targetMemberName' in data) || data.targetMemberName == null || isCleanText(data.targetMemberName, 0, 80)) &&
+             isCleanText(data.title, 1, 120) &&
+             isCleanText(data.changeDetail, 1, 240) &&
+             isValidEpochDay(data.dateEpochDay) &&
              data.createdAt is timestamp && data.createdAt <= request.time;
     }
 
@@ -306,6 +339,7 @@ service cloud.firestore {
                             getAfter(/databases/$(database)/documents/messInvites/$(incoming().inviteCode)).data.ownerUid == request.auth.uid))) ||
                          // Action B: Authorized editor switches active cycle
                          (canEditMealsAndExpenses(groupId) &&
+                          (request.auth.uid in existing().memberUids) &&
                           incoming().inviteCode == existing().inviteCode &&
                           incoming().diff(existing()).affectedKeys().hasOnly(['activeCycleId', 'updatedAt'])) ||
                          // Action C: Invited non-blocked user joins group via valid invite code
@@ -354,7 +388,7 @@ service cloud.firestore {
         allow get: if isSignedIn() && isValidId(groupId) && isValidId(cycleId) && (
           isGroupMember(groupId)
         );
-        allow list: if isSignedIn() && isGroupMember(groupId);
+        allow list: if isSignedIn() && isValidId(groupId) && isGroupMember(groupId);
 
         allow create: if isSignedIn() &&
                          isValidId(groupId) &&
@@ -403,7 +437,7 @@ service cloud.firestore {
         allow get: if isSignedIn() && isValidId(groupId) && isValidId(memberId) && (
           isGroupMember(groupId)
         );
-        allow list: if isSignedIn() && isGroupMember(groupId);
+        allow list: if isSignedIn() && isValidId(groupId) && isGroupMember(groupId);
 
         allow create: if isSignedIn() &&
                          isValidId(groupId) &&
@@ -435,7 +469,8 @@ service cloud.firestore {
                              (incoming().linkedUid in groupData(groupId).memberUids)) &&
                             incoming().diff(existing()).affectedKeys().hasOnly(['name', 'linkedUid', 'role', 'isActive', 'isRemoved', 'canEditMealsAndExpenses', 'memberUids', 'updatedAt']) &&
                             (!('isRemoved' in incoming()) || !incoming().isRemoved || (!incoming().isActive && incoming().linkedUid == ''))) ||
-                           ((('linkedUid' in existing()) && request.auth.uid == existing().linkedUid) &&
+                           (isGroupMember(groupId) &&
+                            (('linkedUid' in existing()) && request.auth.uid == existing().linkedUid) &&
                             (!('isRemoved' in existing()) || !existing().isRemoved) &&
                             ((!('linkedUid' in incoming()) && !('linkedUid' in existing())) || incoming().linkedUid == existing().linkedUid) &&
                             incoming().diff(existing()).affectedKeys().hasOnly(['name', 'avatarBase64', 'updatedAt'])) ||
@@ -459,7 +494,7 @@ service cloud.firestore {
         allow get: if isSignedIn() && isValidId(groupId) && isValidId(entryId) && (
           isGroupMember(groupId)
         );
-        allow list: if isSignedIn() && isGroupMember(groupId);
+        allow list: if isSignedIn() && isValidId(groupId) && isGroupMember(groupId);
 
         allow create: if isSignedIn() &&
                          isValidId(groupId) &&
@@ -469,6 +504,7 @@ service cloud.firestore {
                          canEditMealsAndExpenses(groupId) &&
                          matchesGroupMembers(groupId, incoming().memberUids) &&
                          isCycleOpenForWrites(groupId, incoming().cycleId) &&
+                         isDateWithinCycleWindow(groupId, incoming().cycleId, incoming().dateEpochDay) &&
                          (request.auth.uid in incoming().memberUids);
 
         allow update: if isSignedIn() &&
@@ -504,7 +540,7 @@ service cloud.firestore {
         allow get: if isSignedIn() && isValidId(groupId) && isValidId(txId) && (
           isGroupMember(groupId)
         );
-        allow list: if isSignedIn() && isGroupMember(groupId);
+        allow list: if isSignedIn() && isValidId(groupId) && isGroupMember(groupId);
 
         allow create: if isSignedIn() &&
                          isValidId(groupId) &&
@@ -514,6 +550,7 @@ service cloud.firestore {
                          canEditMealsAndExpenses(groupId) &&
                          matchesGroupMembers(groupId, incoming().memberUids) &&
                          isCycleOpenForWrites(groupId, incoming().cycleId) &&
+                         isDateWithinCycleWindow(groupId, incoming().cycleId, incoming().dateEpochDay) &&
                          (request.auth.uid in incoming().memberUids);
 
         allow update: if isSignedIn() &&
@@ -530,6 +567,7 @@ service cloud.firestore {
                            (canEditMealsAndExpenses(groupId) &&
                             (isGroupManager(groupId) || existing().createdByUid == request.auth.uid) &&
                             isCycleOpenForWrites(groupId, existing().cycleId) &&
+                            isDateWithinCycleWindow(groupId, existing().cycleId, incoming().dateEpochDay) &&
                             (incoming().memberUids == existing().memberUids || matchesGroupMembers(groupId, incoming().memberUids)) &&
                             incoming().diff(existing()).affectedKeys().hasOnly(['type', 'title', 'notes', 'amount', 'paidByMemberId', 'dateEpochDay', 'memberUids', 'updatedAt']))
                          );
@@ -547,7 +585,7 @@ service cloud.firestore {
         allow get: if isSignedIn() && isValidId(groupId) && isValidId(activityId) && (
           isGroupMember(groupId)
         );
-        allow list: if isSignedIn() && isGroupMember(groupId);
+        allow list: if isSignedIn() && isValidId(groupId) && isGroupMember(groupId);
 
         allow create: if isSignedIn() &&
                          isValidId(groupId) &&

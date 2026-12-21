@@ -2,16 +2,19 @@ package com.example.update
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import androidx.core.content.FileProvider
 import com.example.auth.findActivity
+import com.example.security.SecurityAuditLogger
 import java.io.File
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URL
+import java.security.MessageDigest
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -27,6 +30,8 @@ const val GITHUB_LATEST_RELEASE_PAGE =
 private const val MAX_APK_SIZE_BYTES = 250L * 1024L * 1024L
 private const val MAX_JSON_SIZE_BYTES = 1024 * 1024
 private const val MAX_REDIRECTS = 5
+private const val EXPECTED_RELEASE_CERT_SHA256 =
+  "e0720472fb94f076d7993b505bcb55740dfacb0e5f22b0603d6b19def41ef389"
 private val ALLOWED_RELEASE_HOSTS =
   setOf(
     "api.github.com",
@@ -354,9 +359,68 @@ object AppUpdater {
       }
     }
 
+  internal fun sha256Hex(bytes: ByteArray): String =
+    MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+
+  internal fun isTrustedSignerDigests(
+    candidateDigests: Set<String>,
+    installedDigests: Set<String>,
+  ): Boolean {
+    if (candidateDigests.isEmpty()) return false
+    val allowed =
+      if (installedDigests.isNotEmpty()) installedDigests + EXPECTED_RELEASE_CERT_SHA256
+      else setOf(EXPECTED_RELEASE_CERT_SHA256)
+    return candidateDigests.any { it.lowercase() in allowed }
+  }
+
+  @Suppress("DEPRECATION")
+  internal fun verifyApkPackageAndSignature(context: Context, apkFile: File): String? {
+    val pm = context.packageManager
+    val flags =
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        PackageManager.GET_SIGNING_CERTIFICATES
+      } else {
+        PackageManager.GET_SIGNATURES
+      }
+    val archiveInfo =
+      pm.getPackageArchiveInfo(apkFile.absolutePath, flags)
+        ?: return "Downloaded update APK could not be parsed."
+    if (archiveInfo.packageName != context.packageName) {
+      SecurityAuditLogger.logEvent("UPDATE_PACKAGE_MISMATCH", archiveInfo.packageName ?: "unknown")
+      return "Update package ID does not match this app."
+    }
+
+    val archiveSigners =
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        archiveInfo.signingInfo?.apkContentsSigners
+      } else {
+        archiveInfo.signatures
+      }
+    val candidateDigests = archiveSigners.orEmpty().map { sha256Hex(it.toByteArray()) }.toSet()
+
+    val installedInfo = runCatching { pm.getPackageInfo(context.packageName, flags) }.getOrNull()
+    val installedSigners =
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        installedInfo?.signingInfo?.apkContentsSigners
+      } else {
+        installedInfo?.signatures
+      }
+    val installedDigests = installedSigners.orEmpty().map { sha256Hex(it.toByteArray()) }.toSet()
+
+    if (!isTrustedSignerDigests(candidateDigests, installedDigests)) {
+      SecurityAuditLogger.logEvent("UPDATE_SIGNATURE_MISMATCH")
+      return "Update APK signature verification failed. Refusing installation."
+    }
+    return null
+  }
+
   fun installDownloadedApk(context: Context, apkFile: File): ApkInstallOutcome {
     if (!apkFile.exists()) {
       return ApkInstallOutcome.Failed("Update APK is missing. Download it again.")
+    }
+    verifyApkPackageAndSignature(context, apkFile)?.let { err ->
+      runCatching { apkFile.delete() }
+      return ApkInstallOutcome.Failed(err)
     }
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
       !context.packageManager.canRequestPackageInstalls()

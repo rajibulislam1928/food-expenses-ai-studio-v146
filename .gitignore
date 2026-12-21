@@ -15,9 +15,16 @@
 .cxx
 local.properties
 .env
+.env.*
+!.env.example
+signing.env
 debug.keystore
 *.jks
 *.keystore
+*.gpg
+*.p12
+*.pk8
+*credentials*.txt
 my-upload-key.jks
 *-debug.log
 dist/

@@ -7,6 +7,8 @@ import com.example.data.OperationType
 import com.example.data.export.ImportedWorkbookData
 import com.example.data.handleFirestoreError
 import com.example.data.unwrapFirestoreException
+import com.example.security.MessInputValidator
+import com.example.security.SecurityAuditLogger
 import com.example.data.model.ActivityAction
 import com.example.data.model.ActivityCategory
 import com.example.data.model.CycleMode
@@ -172,7 +174,8 @@ class MessRepository(
     }.onFailure { if (it is CancellationException && it !is TimeoutCancellationException) throw it }.getOrDefault(false)
 
   override fun observeUserProfile(uid: String): Flow<UserProfile?> = flow {
-    val docRef = db.collection("users").document(uid)
+    val cleanUid = MessInputValidator.requireValidId(uid, "user")
+    val docRef = db.collection("users").document(cleanUid)
     emitAll(
       docRef
         .snapshots()
@@ -197,10 +200,14 @@ class MessRepository(
     displayName: String,
     email: String,
   ): Result<Unit> = runCatching {
-    val uid = requireUserId()
+    val uid = MessInputValidator.requireValidId(requireUserId(), "user")
     val docRef = db.collection("users").document(uid)
-    val cleanName = displayName.ifBlank { email.substringBefore("@").ifBlank { "Mess Member" } }.take(80)
-    val cleanEmail = email.take(120)
+    val cleanEmail = MessInputValidator.normalizeEmailInput(email)
+    val cleanName =
+      MessInputValidator.sanitizeSingleLine(
+        displayName.ifBlank { cleanEmail.substringBefore("@").ifBlank { "Mess Member" } },
+        80,
+      ).ifBlank { "Mess Member" }
     try {
       val existing = docRef.get().await()
       if (!existing.exists()) {
@@ -216,7 +223,11 @@ class MessRepository(
         docRef.set(payload).await()
       } else {
         val existingName = existing.getString("displayName")?.trim().orEmpty()
-        val resolvedName = existingName.ifBlank { displayName.trim() }.ifBlank { cleanName }.take(80)
+        val resolvedName =
+          MessInputValidator.sanitizeSingleLine(
+            existingName.ifBlank { displayName.trim() }.ifBlank { cleanName },
+            80,
+          ).ifBlank { "Mess Member" }
         val payload =
           mapOf(
             "displayName" to resolvedName,
@@ -235,8 +246,9 @@ class MessRepository(
 
   override suspend fun setActiveGroupId(groupId: String): Result<Unit> = runCatching {
     val uid = requireUserId()
-    if (groupId.isNotBlank()) {
-      val groupSnap = db.collection("messGroups").document(groupId).get().await()
+    val cleanGroupId = MessInputValidator.requireValidOptionalId(groupId, "group")
+    if (cleanGroupId.isNotEmpty()) {
+      val groupSnap = db.collection("messGroups").document(cleanGroupId).get().await()
       val targetGroup = groupSnap.toObject(MessGroup::class.java)
       require(targetGroup != null && uid in targetGroup.memberUids) {
         "You can only switch to a mess group you belong to."
@@ -244,7 +256,7 @@ class MessRepository(
     }
     val docRef = db.collection("users").document(uid)
     try {
-      docRef.update(mapOf("activeGroupId" to groupId, "updatedAt" to FieldValue.serverTimestamp())).await()
+      docRef.update(mapOf("activeGroupId" to cleanGroupId, "updatedAt" to FieldValue.serverTimestamp())).await()
     } catch (e: CancellationException) {
       throw e
     } catch (e: Exception) {
@@ -254,10 +266,11 @@ class MessRepository(
   }
 
   override fun observeUserGroups(uid: String): Flow<List<MessGroup>> = flow {
+    val cleanUid = MessInputValidator.requireValidId(uid, "user")
     val path = "messGroups"
     emitAll(
       db.collection(path)
-        .whereArrayContains("memberUids", uid)
+        .whereArrayContains("memberUids", cleanUid)
         .snapshots()
         .map { snapshot ->
           snapshot.toObjects(MessGroup::class.java, ServerTimestampBehavior.ESTIMATE)
@@ -273,10 +286,12 @@ class MessRepository(
   }
 
   override fun observeGroupCycles(groupId: String, uid: String): Flow<List<MessCycle>> = flow {
-    val path = "messGroups/$groupId/cycles"
+    val cleanGroupId = MessInputValidator.requireValidId(groupId, "group")
+    MessInputValidator.requireValidId(uid, "user")
+    val path = "messGroups/$cleanGroupId/cycles"
     emitAll(
       db.collection("messGroups")
-        .document(groupId)
+        .document(cleanGroupId)
         .collection("cycles")
         .snapshots()
         .map { snapshot ->
@@ -295,10 +310,12 @@ class MessRepository(
   }
 
   override fun observeGroupMembers(groupId: String, uid: String): Flow<List<MessMember>> = flow {
-    val path = "messGroups/$groupId/members"
+    val cleanGroupId = MessInputValidator.requireValidId(groupId, "group")
+    MessInputValidator.requireValidId(uid, "user")
+    val path = "messGroups/$cleanGroupId/members"
     emitAll(
       db.collection("messGroups")
-        .document(groupId)
+        .document(cleanGroupId)
         .collection("members")
         .snapshots()
         .map { snapshot ->
@@ -317,10 +334,12 @@ class MessRepository(
   }
 
   override fun observeGroupMealEntries(groupId: String, uid: String): Flow<List<MealEntry>> = flow {
-    val path = "messGroups/$groupId/mealEntries"
+    val cleanGroupId = MessInputValidator.requireValidId(groupId, "group")
+    MessInputValidator.requireValidId(uid, "user")
+    val path = "messGroups/$cleanGroupId/mealEntries"
     emitAll(
       db.collection("messGroups")
-        .document(groupId)
+        .document(cleanGroupId)
         .collection("mealEntries")
         .snapshots()
         .map { snapshot ->
@@ -337,10 +356,12 @@ class MessRepository(
   }
 
   override fun observeGroupTransactions(groupId: String, uid: String): Flow<List<MessTransaction>> = flow {
-    val path = "messGroups/$groupId/transactions"
+    val cleanGroupId = MessInputValidator.requireValidId(groupId, "group")
+    MessInputValidator.requireValidId(uid, "user")
+    val path = "messGroups/$cleanGroupId/transactions"
     emitAll(
       db.collection("messGroups")
-        .document(groupId)
+        .document(cleanGroupId)
         .collection("transactions")
         .snapshots()
         .map { snapshot ->
@@ -359,10 +380,12 @@ class MessRepository(
   }
 
   override fun observeGroupActivityLogs(groupId: String, uid: String): Flow<List<MessActivityLog>> = flow {
-    val path = "messGroups/$groupId/activityLogs"
+    val cleanGroupId = MessInputValidator.requireValidId(groupId, "group")
+    MessInputValidator.requireValidId(uid, "user")
+    val path = "messGroups/$cleanGroupId/activityLogs"
     emitAll(
       db.collection("messGroups")
-        .document(groupId)
+        .document(cleanGroupId)
         .collection("activityLogs")
         .snapshots()
         .map { snapshot ->
@@ -430,13 +453,14 @@ class MessRepository(
 
   override suspend fun syncFromServer(activeGroupId: String?, expectedUid: String?): Result<Unit> = runCatching {
     val uid = requireUserId(expectedUid)
+    val safeRequestedGroupId = MessInputValidator.requireValidOptionalId(activeGroupId, "group").ifEmpty { null }
     wakeNetworkAndRefreshAuth(expectedUid = uid)
     val userSnap = withTimeout(DEFAULT_WRITE_TIMEOUT_MS) { db.collection("users").document(uid).get(Source.SERVER).await() }
     val groupsSnap = withTimeout(DEFAULT_WRITE_TIMEOUT_MS) { db.collection("messGroups").whereArrayContains("memberUids", uid).get(Source.SERVER).await() }
     val profileActiveId = userSnap.getString("activeGroupId")?.trim().orEmpty()
     val groupIds = groupsSnap.documents.map { it.id }.toSet()
     val targetGroupId =
-      activeGroupId?.takeIf { it in groupIds }
+      safeRequestedGroupId?.takeIf { it in groupIds }
         ?: profileActiveId.takeIf { it in groupIds }
         ?: groupsSnap.documents.firstOrNull()?.id
 
@@ -480,8 +504,10 @@ class MessRepository(
     val inviteRef = db.collection("messInvites").document(inviteCode)
 
     val (label, startDay, endDay) = defaultCycleBounds(cycleMode, LocalDate.now())
-    val cleanGroupName = name.trim().take(80)
+    val cleanGroupName = MessInputValidator.sanitizeSingleLine(name, 80)
     require(cleanGroupName.isNotEmpty()) { "Mess name cannot be empty." }
+    val cleanCurrency = MessInputValidator.sanitizeSingleLine(currencySymbol, 6).ifBlank { "৳" }
+    val cleanCreatorName = MessInputValidator.sanitizeSingleLine(creatorMemberName, 60).ifBlank { "Manager" }
 
     val batch = db.batch()
     batch.set(
@@ -493,7 +519,7 @@ class MessRepository(
         "editorUids" to listOf(uid),
         "editPermissionsInitialized" to true,
         "inviteCode" to inviteCode,
-        "currencySymbol" to currencySymbol.ifBlank { "৳" }.take(6),
+        "currencySymbol" to cleanCurrency,
         "cycleMode" to cycleMode.name,
         "activeCycleId" to cycleRef.id,
         "createdAt" to FieldValue.serverTimestamp(),
@@ -530,7 +556,7 @@ class MessRepository(
       mapOf(
         "groupId" to groupRef.id,
         "memberUids" to listOf(uid),
-        "name" to creatorMemberName.trim().ifBlank { "Manager" }.take(60),
+        "name" to cleanCreatorName,
         "linkedUid" to uid,
         "role" to MemberRole.MANAGER.name,
         "isActive" to true,
@@ -540,8 +566,8 @@ class MessRepository(
       ),
     )
     initialMemberNames
-      .map { it.trim() }
-      .filter { it.isNotBlank() && !it.equals(creatorMemberName.trim(), ignoreCase = true) }
+      .map { MessInputValidator.sanitizeSingleLine(it, 60) }
+      .filter { it.isNotEmpty() && !it.equals(cleanCreatorName, ignoreCase = true) }
       .distinctBy { it.lowercase() }
       .take(25)
       .forEach { roommateName ->
@@ -551,7 +577,7 @@ class MessRepository(
           mapOf(
             "groupId" to groupRef.id,
             "memberUids" to listOf(uid),
-            "name" to roommateName.take(60),
+            "name" to roommateName,
             "linkedUid" to "",
             "role" to MemberRole.MEMBER.name,
             "isActive" to true,
@@ -600,10 +626,8 @@ class MessRepository(
     memberDisplayName: String,
   ): Result<String> = runCatching {
     val uid = requireUserId()
-    val code = rawInviteCode.trim().uppercase(Locale.US)
-    require(code.matches(Regex("^[A-Z0-9]{6}$"))) {
-      "Invite code must be 6 letters or digits."
-    }
+    val code = MessInputValidator.requireValidInviteCode(rawInviteCode)
+    val cleanDisplayName = MessInputValidator.sanitizeSingleLine(memberDisplayName, 60)
 
     val inviteRef = db.collection("messInvites").document(code)
     val inviteSnap =
@@ -612,16 +636,17 @@ class MessRepository(
       } catch (e: CancellationException) {
         throw e
       } catch (e: Exception) {
-        handleFirestoreError(e, OperationType.GET, inviteRef.path)
+        handleFirestoreError(e, OperationType.GET, SecurityAuditLogger.redactPath(inviteRef.path))
         throw e
       }
 
     if (!inviteSnap.exists()) {
-      throw IllegalArgumentException("No mess group found for invite code $code.")
+      throw IllegalArgumentException("No mess group found for that invite code.")
     }
     val invite = inviteSnap.toObject(MessInvite::class.java)
       ?: throw IllegalStateException("Invalid invite record.")
-    val groupRef = db.collection("messGroups").document(invite.groupId)
+    val safeGroupId = MessInputValidator.requireValidId(invite.groupId, "group")
+    val groupRef = db.collection("messGroups").document(safeGroupId)
 
     try {
       // Non-members cannot read group documents. Join and grant the invitee editor access
@@ -650,13 +675,13 @@ class MessRepository(
       val matchByName = if (!alreadyLinked) {
         existingMembers.firstOrNull {
           it.linkedUid.isNullOrBlank() &&
-            it.name.trim().equals(memberDisplayName.trim(), ignoreCase = true)
+            it.name.trim().equals(cleanDisplayName, ignoreCase = true)
         }
       } else null
 
       val batch = db.batch()
       if (matchByName != null) {
-        val memberRef = groupRef.collection("members").document(matchByName.id)
+        val memberRef = groupRef.collection("members").document(MessInputValidator.requireValidId(matchByName.id, "member"))
         batch.update(
           memberRef,
           mapOf(
@@ -670,9 +695,9 @@ class MessRepository(
         batch.set(
           memberRef,
           mapOf(
-            "groupId" to invite.groupId,
+            "groupId" to safeGroupId,
             "memberUids" to updatedGroup.memberUids,
-            "name" to memberDisplayName.trim().ifBlank { "Member" }.take(60),
+            "name" to cleanDisplayName.ifBlank { "Member" },
             "linkedUid" to uid,
             "role" to MemberRole.MEMBER.name,
             "isActive" to true,
@@ -687,7 +712,7 @@ class MessRepository(
       if (userExists) {
         batch.set(
           userRef,
-          mapOf("activeGroupId" to invite.groupId, "updatedAt" to FieldValue.serverTimestamp()),
+          mapOf("activeGroupId" to safeGroupId, "updatedAt" to FieldValue.serverTimestamp()),
           SetOptions.merge(),
         )
       } else {
@@ -696,9 +721,13 @@ class MessRepository(
           userRef,
           mapOf(
             "userId" to uid,
-            "displayName" to memberDisplayName.trim().ifBlank { currentUser?.displayName ?: "Member" }.take(80),
-            "email" to (currentUser?.email ?: "").take(120),
-            "activeGroupId" to invite.groupId,
+            "displayName" to
+              MessInputValidator.sanitizeSingleLine(
+                cleanDisplayName.ifBlank { currentUser?.displayName ?: "Member" },
+                80,
+              ).ifBlank { "Member" },
+            "email" to MessInputValidator.normalizeEmailInput(currentUser?.email ?: ""),
+            "activeGroupId" to safeGroupId,
             "createdAt" to FieldValue.serverTimestamp(),
             "updatedAt" to FieldValue.serverTimestamp(),
           ),
@@ -781,17 +810,18 @@ class MessRepository(
     role: MemberRole,
   ): Result<String> = runCatching {
     val uid = requireUserId()
-    val groupRef = db.collection("messGroups").document(group.id)
+    val safeGroupId = MessInputValidator.requireValidId(group.id, "group")
+    val groupRef = db.collection("messGroups").document(safeGroupId)
     val liveGroup = groupRef.get(Source.SERVER).await().toObject(MessGroup::class.java)
       ?: error("This mess no longer exists.")
     require(uid == liveGroup.ownerUid && uid == group.ownerUid) { "Only the group manager can add members." }
     require(role == MemberRole.MEMBER) { "Only regular members can be added here." }
-    val cleanName = name.trim().take(60)
+    val cleanName = MessInputValidator.sanitizeSingleLine(name, 60)
     require(cleanName.isNotEmpty()) { "Member name cannot be empty." }
-    val memberRef = db.collection("messGroups").document(group.id).collection("members").document()
+    val memberRef = db.collection("messGroups").document(safeGroupId).collection("members").document()
     val payload =
       mapOf(
-        "groupId" to group.id,
+        "groupId" to safeGroupId,
         "memberUids" to liveGroup.memberUids,
         "name" to cleanName,
         "linkedUid" to "",
@@ -818,12 +848,14 @@ class MessRepository(
     newName: String,
   ): Result<Unit> = runCatching {
     val uid = requireUserId()
-    val cleanName = newName.trim().replace(Regex("\\s+"), " ").take(60)
+    val safeGroupId = MessInputValidator.requireValidOptionalId(groupId, "group")
+    val cleanName = MessInputValidator.sanitizeSingleLine(newName, 60)
     require(cleanName.isNotEmpty()) { "Member name cannot be empty." }
 
     val memberTargets = linkedMapOf<String, DocumentReference>()
-    if (!groupId.isNullOrBlank() && member != null && !member.isRemoved && member.linkedUid == uid) {
-      val memberRef = db.collection("messGroups").document(groupId).collection("members").document(member.id)
+    if (safeGroupId.isNotEmpty() && member != null && !member.isRemoved && member.linkedUid == uid) {
+      val safeMemberId = MessInputValidator.requireValidId(member.id, "member")
+      val memberRef = db.collection("messGroups").document(safeGroupId).collection("members").document(safeMemberId)
       memberTargets[memberRef.path] = memberRef
     }
 
@@ -838,7 +870,7 @@ class MessRepository(
 
     // Update this member's linked row across every group they belong to so all roommates see it.
     val userGroupIds = linkedSetOf<String>()
-    if (!groupId.isNullOrBlank()) userGroupIds.add(groupId)
+    if (safeGroupId.isNotEmpty()) userGroupIds.add(safeGroupId)
     val groupsSnap =
       try {
         db.collection("messGroups").whereArrayContains("memberUids", uid).get().await()
@@ -1001,9 +1033,11 @@ class MessRepository(
     avatarBase64: String?,
   ): Result<Unit> = runCatching {
     val uid = requireUserId()
+    val safeGroupId = MessInputValidator.requireValidId(groupId, "group")
+    val safeMemberId = MessInputValidator.requireValidId(member.id, "member")
     require(member.linkedUid == uid) { "You can only update your own member profile photo." }
     require(avatarBase64 == null || avatarBase64.length <= 90_000) { "Photo is too large. Choose a smaller image." }
-    val memberRef = db.collection("messGroups").document(groupId).collection("members").document(member.id)
+    val memberRef = db.collection("messGroups").document(safeGroupId).collection("members").document(safeMemberId)
     val updates = mutableMapOf<String, Any>("updatedAt" to FieldValue.serverTimestamp())
     if (avatarBase64 == null) updates["avatarBase64"] = FieldValue.delete()
     else updates["avatarBase64"] = avatarBase64
@@ -1012,14 +1046,8 @@ class MessRepository(
     } catch (e: CancellationException) {
       throw e
     } catch (e: Exception) {
-      val firestoreErr = (e as? com.google.firebase.firestore.FirebaseFirestoreException)
-        ?: (e.cause as? com.google.firebase.firestore.FirebaseFirestoreException)
-      if (firestoreErr?.code == com.google.firebase.firestore.FirebaseFirestoreException.Code.PERMISSION_DENIED) {
-        Log.w(TAG, "Member photo update was denied by server rules.", e)
-      } else {
-        handleFirestoreError(e, OperationType.UPDATE, memberRef.path)
-        throw e
-      }
+      handleFirestoreError(e, OperationType.UPDATE, memberRef.path)
+      throw e
     }
   }
 
@@ -1029,8 +1057,10 @@ class MessRepository(
     canEdit: Boolean,
   ): Result<Unit> = runCatching {
     val uid = requireUserId()
+    val safeGroupId = MessInputValidator.requireValidId(group.id, "group")
+    val safeMemberId = MessInputValidator.requireValidId(member.id, "member")
     require(!member.isRemoved) { "Removed members cannot be granted edit access." }
-    val groupRef = db.collection("messGroups").document(group.id)
+    val groupRef = db.collection("messGroups").document(safeGroupId)
     val liveGroup = groupRef.get(Source.SERVER).await().toObject(MessGroup::class.java)
       ?: error("This mess no longer exists.")
     require(uid == liveGroup.ownerUid && uid == group.ownerUid) { "Only the group manager can change edit permissions." }
@@ -1044,7 +1074,7 @@ class MessRepository(
       if (canEdit) editors.add(member.linkedUid) else editors.remove(member.linkedUid)
     }
     val batch = db.batch()
-    val memberRef = groupRef.collection("members").document(member.id)
+    val memberRef = groupRef.collection("members").document(safeMemberId)
     batch.update(memberRef, mapOf("canEditMealsAndExpenses" to canEdit, "updatedAt" to FieldValue.serverTimestamp()))
     batch.update(groupRef, mapOf(
       "editorUids" to editors.toList(),
@@ -1060,13 +1090,15 @@ class MessRepository(
     isActive: Boolean,
   ): Result<Unit> = runCatching {
     val uid = requireUserId()
+    val safeGroupId = MessInputValidator.requireValidId(groupId, "group")
+    val safeMemberId = MessInputValidator.requireValidId(member.id, "member")
     require(!member.isRemoved) { "A removed member cannot be reactivated." }
-    val groupRef = db.collection("messGroups").document(groupId)
+    val groupRef = db.collection("messGroups").document(safeGroupId)
     val liveGroup = groupRef.get(Source.SERVER).await().toObject(MessGroup::class.java)
       ?: error("This mess no longer exists.")
     require(uid == liveGroup.ownerUid) { "Only the group manager can change member status." }
     val memberRef =
-      groupRef.collection("members").document(member.id)
+      groupRef.collection("members").document(safeMemberId)
     try {
       memberRef
         .update(mapOf("isActive" to isActive, "updatedAt" to FieldValue.serverTimestamp()))
@@ -1082,12 +1114,14 @@ class MessRepository(
   /** Permanently deletes one member and only records directly attributable to that member. */
   override suspend fun permanentlyDeleteMember(group: MessGroup, member: MessMember): Result<Int> = runCatching {
     val uid = requireUserId()
-    val groupRef = db.collection("messGroups").document(group.id)
+    val safeGroupId = MessInputValidator.requireValidId(group.id, "group")
+    val safeMemberId = MessInputValidator.requireValidId(member.id, "member")
+    val groupRef = db.collection("messGroups").document(safeGroupId)
     val liveGroup = groupRef.get(Source.SERVER).await().toObject(MessGroup::class.java)
       ?: error("This mess no longer exists.")
     require(uid == liveGroup.ownerUid) { "Only the group manager can permanently delete a member." }
     val membersCollection = groupRef.collection("members")
-    val memberRef = membersCollection.document(member.id)
+    val memberRef = membersCollection.document(safeMemberId)
     val liveMember = memberRef.get(Source.SERVER).await().toObject(MessMember::class.java)
       ?: error("This member was already deleted.")
     require(liveMember.role != MemberRole.MANAGER.name) { "The group manager cannot be deleted." }
@@ -1179,7 +1213,9 @@ class MessRepository(
   /** Removes a member from current use while retaining their row and historical attribution. */
   override suspend fun removeMember(group: MessGroup, member: MessMember): Result<Unit> = runCatching {
     val uid = requireUserId()
-    val groupRef = db.collection("messGroups").document(group.id)
+    val safeGroupId = MessInputValidator.requireValidId(group.id, "group")
+    val safeMemberId = MessInputValidator.requireValidId(member.id, "member")
+    val groupRef = db.collection("messGroups").document(safeGroupId)
     val liveGroup = groupRef.get(Source.SERVER).await().toObject(MessGroup::class.java)
       ?: error("This mess no longer exists.")
     require(uid == liveGroup.ownerUid && uid == group.ownerUid) { "Only the group owner can remove a member." }
@@ -1187,7 +1223,7 @@ class MessRepository(
     require(member.linkedUid != uid) { "You cannot remove your own account." }
     require(!member.isRemoved) { "This member has already been removed." }
 
-    val memberRef = groupRef.collection("members").document(member.id)
+    val memberRef = groupRef.collection("members").document(safeMemberId)
     val batch = db.batch()
     val targetUids = liveGroup.memberUids.toMutableList()
     val removedLinked = member.linkedUid.isNotBlank() && member.linkedUid in targetUids
@@ -1257,7 +1293,8 @@ class MessRepository(
   /** Rotates the group's 6-character invite code and invalidates the old invite lookup. */
   override suspend fun regenerateInviteCode(group: MessGroup): Result<String> = runCatching {
     val uid = requireUserId()
-    val groupRef = db.collection("messGroups").document(group.id)
+    val safeGroupId = MessInputValidator.requireValidId(group.id, "group")
+    val groupRef = db.collection("messGroups").document(safeGroupId)
     val liveGroup = groupRef.get(Source.SERVER).await().toObject(MessGroup::class.java)
       ?: error("This mess no longer exists.")
     require(uid == liveGroup.ownerUid) { "Only the group manager can rotate the invite code." }
@@ -1303,8 +1340,8 @@ class MessRepository(
   }
 
   private fun resolveSafeActorName(actorName: String): String {
-    val fromParam = actorName.trim()
-    val fromAuth = auth.currentUser?.displayName?.trim().orEmpty()
+    val fromParam = MessInputValidator.sanitizeSingleLine(actorName, 80)
+    val fromAuth = MessInputValidator.sanitizeSingleLine(auth.currentUser?.displayName.orEmpty(), 80)
     return fromParam.ifBlank { fromAuth }.ifBlank { "Roommate" }.take(80)
   }
 
@@ -1320,8 +1357,11 @@ class MessRepository(
     title: String,
     changeDetail: String,
     dateEpochDay: Long,
-  ): Map<String, Any> =
-    mapOf(
+  ): Map<String, Any> {
+    val safeTarget = MessInputValidator.sanitizeSingleLine(targetMemberName, 80)
+    val safeTitle = MessInputValidator.sanitizeSingleLine(title, 120).ifBlank { category.label }
+    val safeDetail = MessInputValidator.sanitizeSingleLine(changeDetail, 240).ifBlank { action.label }
+    return mapOf(
       "groupId" to groupId,
       "cycleId" to cycleId,
       "memberUids" to memberUids,
@@ -1329,12 +1369,13 @@ class MessRepository(
       "action" to action.name,
       "actorUid" to actorUid,
       "actorName" to resolveSafeActorName(actorName),
-      "targetMemberName" to targetMemberName.trim().take(80),
-      "title" to title.trim().ifBlank { category.label }.take(120),
-      "changeDetail" to changeDetail.trim().ifBlank { action.label }.take(240),
+      "targetMemberName" to safeTarget,
+      "title" to safeTitle,
+      "changeDetail" to safeDetail,
       "dateEpochDay" to dateEpochDay,
       "createdAt" to FieldValue.serverTimestamp(),
     )
+  }
 
   override suspend fun upsertMealEntry(
     group: MessGroup,
@@ -1352,20 +1393,26 @@ class MessRepository(
     serverTimeoutMs: Long,
   ): Result<Unit> = runCatching {
     val uid = requireUserId(expectedUid)
-    val entryId = "${cycleId}_${dateEpochDay}_${memberId}"
-    val groupRef = db.collection("messGroups").document(group.id)
+    val safeGroupId = MessInputValidator.requireValidId(group.id, "group")
+    val safeCycleId = MessInputValidator.requireValidId(cycleId, "cycle")
+    val safeMemberId = MessInputValidator.requireValidId(memberId, "member")
+    val safeDateEpochDay = MessInputValidator.validateEpochDay(dateEpochDay)
+    MessInputValidator.validateMealCounts(lunch, dinner, guestMeals)
+
+    val entryId = "${safeCycleId}_${safeDateEpochDay}_${safeMemberId}"
+    val groupRef = db.collection("messGroups").document(safeGroupId)
     val docRef = groupRef.collection("mealEntries").document(entryId)
     val logsCol = groupRef.collection("activityLogs")
-    val cleanLogId = activityLogId?.trim()?.takeIf { it.isNotEmpty() }
+    val cleanLogId = MessInputValidator.requireValidOptionalId(activityLogId, "activity log").ifEmpty { null }
 
-    val safeL = lunch.coerceIn(0.0, 20.0)
-    val safeD = dinner.coerceIn(0.0, 20.0)
-    val safeG = guestMeals.coerceIn(0.0, 50.0)
+    val safeL = lunch
+    val safeD = dinner
+    val safeG = guestMeals
 
     try {
       mealWriteMutex.withLock {
         val existing = readMealDocumentForEdit(docRef, serverTimeoutMs = serverTimeoutMs)
-        val cleanTarget = targetMemberName.trim().take(80)
+        val cleanTarget = MessInputValidator.sanitizeSingleLine(targetMemberName, 80)
         val mealTitle = if (cleanTarget.isNotBlank()) "Meals for $cleanTarget" else "Meal Entry"
 
         suspend fun commitWithMemberUids(targetMemberUids: List<String>, checkExistingLog: Boolean) {
@@ -1446,9 +1493,7 @@ class MessRepository(
             }
           }
           withTimeout(serverTimeoutMs) {
-            withTimeout(DEFAULT_WRITE_TIMEOUT_MS) {
             batch.commit().await()
-          }
           }
         }
 
@@ -1484,14 +1529,21 @@ class MessRepository(
   ): Result<Unit> = runCatching {
     val uid = requireUserId()
     if (entriesToWrite.isEmpty()) return@runCatching
-    val groupRef = db.collection("messGroups").document(group.id)
+    val safeGroupId = MessInputValidator.requireValidId(group.id, "group")
+    val safeCycleId = MessInputValidator.requireValidId(cycleId, "cycle")
+    val safeDateEpochDay = MessInputValidator.validateEpochDay(targetDateEpochDay)
+    entriesToWrite.forEach { entry ->
+      MessInputValidator.requireValidId(entry.memberId, "member")
+      MessInputValidator.validateMealCounts(entry.lunch, entry.dinner, entry.guestMeals)
+    }
+    val groupRef = db.collection("messGroups").document(safeGroupId)
     val colRef = groupRef.collection("mealEntries")
     try {
       mealWriteMutex.withLock {
         val existingByEntryId = coroutineScope {
           entriesToWrite
             .map { entry ->
-              val entryId = "${cycleId}_${targetDateEpochDay}_${entry.memberId}"
+              val entryId = "${safeCycleId}_${safeDateEpochDay}_${entry.memberId}"
               async {
                 val snap = readMealDocumentForEdit(colRef.document(entryId))
                 entryId to snap
@@ -1506,15 +1558,15 @@ class MessRepository(
           buildString {
             append(
               MessCalculator.formatMealValuesSummary(
-                firstSample.lunch.coerceIn(0.0, 20.0),
-                firstSample.dinner.coerceIn(0.0, 20.0),
-                firstSample.guestMeals.coerceIn(0.0, 50.0),
+                firstSample.lunch,
+                firstSample.dinner,
+                firstSample.guestMeals,
               )
             )
             append(" (${entriesToWrite.size} ")
             append(if (entriesToWrite.size == 1) "member)" else "members)")
           }
-        val firstMemberName = memberNamesById[firstSample.memberId].orEmpty()
+        val firstMemberName = MessInputValidator.sanitizeSingleLine(memberNamesById[firstSample.memberId].orEmpty(), 80)
         val presetTitle =
           if (entriesToWrite.size == 1 && firstMemberName.isNotBlank()) {
             "Meals for $firstMemberName"
@@ -1525,11 +1577,11 @@ class MessRepository(
         entriesToWrite.chunked(350).forEachIndexed { chunkIdx, chunk ->
           val batch = db.batch()
           chunk.forEach { entry ->
-            val entryId = "${cycleId}_${targetDateEpochDay}_${entry.memberId}"
+            val entryId = "${safeCycleId}_${safeDateEpochDay}_${entry.memberId}"
             val docRef = colRef.document(entryId)
-            val safeL = entry.lunch.coerceIn(0.0, 20.0)
-            val safeD = entry.dinner.coerceIn(0.0, 20.0)
-            val safeG = entry.guestMeals.coerceIn(0.0, 50.0)
+            val safeL = entry.lunch
+            val safeD = entry.dinner
+            val safeG = entry.guestMeals
 
             if (existingByEntryId[entryId]?.exists() == true) {
               batch.update(
@@ -1616,18 +1668,23 @@ class MessRepository(
     serverTimeoutMs: Long,
   ): Result<String> = runCatching {
     val uid = requireUserId(expectedUid)
-    val cleanTitle = title.trim().take(100)
+    val safeGroupId = MessInputValidator.requireValidId(group.id, "group")
+    val safeCycleId = MessInputValidator.requireValidId(cycleId, "cycle")
+    val safePayerId = MessInputValidator.requireValidId(paidByMemberId, "payer")
+    val safeDateEpochDay = MessInputValidator.validateEpochDay(dateEpochDay)
+    val cleanTitle = MessInputValidator.sanitizeSingleLine(title, 100)
     require(cleanTitle.isNotEmpty()) { "Title cannot be empty." }
-    require(amount > 0.0 && amount <= 10_000_000.0) { "Amount must be greater than zero." }
-    val groupRef = db.collection("messGroups").document(group.id)
+    val cleanNotes = MessInputValidator.sanitizeNotes(notes, 300)
+    MessInputValidator.validateTransactionAmount(amount)
+    val groupRef = db.collection("messGroups").document(safeGroupId)
     val txCol = groupRef.collection("transactions")
     val logCol = groupRef.collection("activityLogs")
-    val cleanTxId = txId?.trim()?.takeIf { it.isNotEmpty() } ?: txCol.document().id
-    val cleanLogId = activityLogId?.trim()?.takeIf { it.isNotEmpty() } ?: logCol.document().id
+    val cleanTxId = MessInputValidator.requireValidOptionalId(txId, "transaction").ifEmpty { txCol.document().id }
+    val cleanLogId = MessInputValidator.requireValidOptionalId(activityLogId, "activity log").ifEmpty { logCol.document().id }
     val txRef = txCol.document(cleanTxId)
     val logRef = logCol.document(cleanLogId)
-    val currency = group.currencySymbol.ifBlank { "৳" }
-    val payerLabel = targetMemberName.trim().take(80)
+    val currency = MessInputValidator.sanitizeSingleLine(group.currencySymbol, 6).ifBlank { "৳" }
+    val payerLabel = MessInputValidator.sanitizeSingleLine(targetMemberName, 80)
     val changeDetail =
       buildString {
         append("$currency${MessCalculator.formatMeals(amount)} • ${type.label}")
@@ -1648,15 +1705,15 @@ class MessRepository(
       batch.set(
         txRef,
         mapOf(
-          "groupId" to group.id,
-          "cycleId" to cycleId,
+          "groupId" to safeGroupId,
+          "cycleId" to safeCycleId,
           "memberUids" to targetMemberUids,
           "type" to type.name,
           "title" to cleanTitle,
-          "notes" to notes.trim().take(300),
+          "notes" to cleanNotes,
           "amount" to amount,
-          "paidByMemberId" to paidByMemberId,
-          "dateEpochDay" to dateEpochDay,
+          "paidByMemberId" to safePayerId,
+          "dateEpochDay" to safeDateEpochDay,
           "createdByUid" to uid,
           "createdAt" to FieldValue.serverTimestamp(),
           "updatedAt" to FieldValue.serverTimestamp(),
@@ -1721,20 +1778,24 @@ class MessRepository(
     serverTimeoutMs: Long,
   ): Result<Int> = runCatching {
     val uid = requireUserId(expectedUid)
+    val safeGroupId = MessInputValidator.requireValidId(group.id, "group")
+    val safeCycleId = MessInputValidator.requireValidId(cycleId, "cycle")
+    val safePayerId = MessInputValidator.requireValidId(paidByMemberId, "payer")
+    val safeDateEpochDay = MessInputValidator.validateEpochDay(dateEpochDay)
     val validItems =
       items
-        .map { it.copy(title = it.title.trim().take(100)) }
-        .filter { it.title.isNotEmpty() && it.amount > 0.0 && it.amount <= 10_000_000.0 }
+        .map { it.copy(title = MessInputValidator.sanitizeSingleLine(it.title, 100)) }
+        .filter { it.title.isNotEmpty() && it.amount.isFinite() && it.amount > 0.0 && it.amount <= 10_000_000.0 }
     require(validItems.isNotEmpty()) { "Add at least one bazaar item with an amount." }
 
-    val cleanNotes = sharedNotes.trim().take(300)
-    val groupRef = db.collection("messGroups").document(group.id)
+    val cleanNotes = MessInputValidator.sanitizeNotes(sharedNotes, 300)
+    val groupRef = db.collection("messGroups").document(safeGroupId)
     val txCol = groupRef.collection("transactions")
     val logCol = groupRef.collection("activityLogs")
-    val currency = group.currencySymbol.ifBlank { "৳" }
-    val payerLabel = targetMemberName.trim().take(80)
+    val currency = MessInputValidator.sanitizeSingleLine(group.currencySymbol, 6).ifBlank { "৳" }
+    val payerLabel = MessInputValidator.sanitizeSingleLine(targetMemberName, 80)
     val totalAmount = validItems.sumOf { it.amount }
-    val cleanPrefix = opIdPrefix?.trim()?.takeIf { it.isNotEmpty() }
+    val cleanPrefix = MessInputValidator.requireValidOptionalId(opIdPrefix, "operation").ifEmpty { null }
     val bulkTitle =
       if (validItems.size == 1) {
         validItems.first().title
@@ -1782,15 +1843,15 @@ class MessRepository(
           batch.set(
             txRef,
             mapOf(
-              "groupId" to group.id,
-              "cycleId" to cycleId,
+              "groupId" to safeGroupId,
+              "cycleId" to safeCycleId,
               "memberUids" to targetMemberUids,
               "type" to TransactionType.BAZAAR.name,
               "title" to item.title,
               "notes" to cleanNotes,
               "amount" to item.amount,
-              "paidByMemberId" to paidByMemberId,
-              "dateEpochDay" to dateEpochDay,
+              "paidByMemberId" to safePayerId,
+              "dateEpochDay" to safeDateEpochDay,
               "createdByUid" to uid,
               "createdAt" to FieldValue.serverTimestamp(),
               "updatedAt" to FieldValue.serverTimestamp(),
@@ -1801,8 +1862,8 @@ class MessRepository(
           batch.set(
             logRef,
             buildActivityLogPayload(
-              groupId = group.id,
-              cycleId = cycleId,
+              groupId = safeGroupId,
+              cycleId = safeCycleId,
               memberUids = targetMemberUids,
               category = ActivityCategory.EXPENSE,
               action = ActivityAction.ADDED,
@@ -1811,14 +1872,12 @@ class MessRepository(
               targetMemberName = payerLabel,
               title = bulkTitle,
               changeDetail = bulkDetail,
-              dateEpochDay = dateEpochDay,
+              dateEpochDay = safeDateEpochDay,
             ),
           )
         }
         withTimeout(serverTimeoutMs) {
-          withTimeout(DEFAULT_WRITE_TIMEOUT_MS) {
-            batch.commit().await()
-          }
+          batch.commit().await()
         }
       }
       return validItems.size
@@ -1852,8 +1911,10 @@ class MessRepository(
     groupMemberUids: List<String>?,
   ): Result<Unit> = runCatching {
     val uid = requireUserId()
-    val groupRef = db.collection("messGroups").document(groupId)
-    val txRef = groupRef.collection("transactions").document(txId)
+    val safeGroupId = MessInputValidator.requireValidId(groupId, "group")
+    val safeTxId = MessInputValidator.requireValidId(txId, "transaction")
+    val groupRef = db.collection("messGroups").document(safeGroupId)
+    val txRef = groupRef.collection("transactions").document(safeTxId)
     try {
       val existing = txRef.get().await()
       if (!existing.exists()) {
@@ -1903,11 +1964,13 @@ class MessRepository(
 
   override suspend fun unlockCycle(groupId: String, cycleId: String): Result<Unit> = runCatching {
     val uid = requireUserId()
-    val groupRef = db.collection("messGroups").document(groupId)
+    val safeGroupId = MessInputValidator.requireValidId(groupId, "group")
+    val safeCycleId = MessInputValidator.requireValidId(cycleId, "cycle")
+    val groupRef = db.collection("messGroups").document(safeGroupId)
     val group = groupRef.get(Source.SERVER).await().toObject(MessGroup::class.java)
       ?: throw IllegalStateException("This group is no longer available.")
     check(group.ownerUid == uid) { "Only the group manager can unlock a closed cycle." }
-    val cycleRef = groupRef.collection("cycles").document(cycleId)
+    val cycleRef = groupRef.collection("cycles").document(safeCycleId)
     val cycle = cycleRef.get(Source.SERVER).await().toObject(MessCycle::class.java)
       ?: throw IllegalStateException("This cycle is no longer available.")
     check(cycle.status == CycleStatus.CLOSED.name) { "This cycle is already unlocked." }
@@ -1925,7 +1988,8 @@ class MessRepository(
 
   override suspend fun resetGroupData(groupId: String): Result<Unit> = runCatching {
     val uid = requireUserId()
-    val groupRef = db.collection("messGroups").document(groupId)
+    val safeGroupId = MessInputValidator.requireValidId(groupId, "group")
+    val groupRef = db.collection("messGroups").document(safeGroupId)
     val group = groupRef.get(Source.SERVER).await().toObject(MessGroup::class.java)
       ?: throw IllegalStateException("This group is no longer available.")
     check(group.ownerUid == uid) { "Only the group manager can reset group data." }
@@ -2003,10 +2067,12 @@ class MessRepository(
 
   override suspend fun switchActiveCycle(groupId: String, cycleId: String): Result<Unit> = runCatching {
     requireUserId()
-    val groupRef = db.collection("messGroups").document(groupId)
+    val safeGroupId = MessInputValidator.requireValidId(groupId, "group")
+    val safeCycleId = MessInputValidator.requireValidId(cycleId, "cycle")
+    val groupRef = db.collection("messGroups").document(safeGroupId)
     try {
       groupRef
-        .update(mapOf("activeCycleId" to cycleId, "updatedAt" to FieldValue.serverTimestamp()))
+        .update(mapOf("activeCycleId" to safeCycleId, "updatedAt" to FieldValue.serverTimestamp()))
         .await()
     } catch (e: CancellationException) {
       throw e
@@ -2024,22 +2090,24 @@ class MessRepository(
     carryForwardBalances: Map<String, Double>,
   ): Result<String> = runCatching {
     val uid = requireUserId()
-    val groupRef = db.collection("messGroups").document(group.id)
+    val safeGroupId = MessInputValidator.requireValidId(group.id, "group")
+    val safeCloseCycleId = MessInputValidator.requireValidOptionalId(closePreviousCycleId, "cycle").ifEmpty { null }
+    val groupRef = db.collection("messGroups").document(safeGroupId)
     val cycleRef = groupRef.collection("cycles").document()
     val (label, startDay, endDay) =
       defaultCycleBounds(cycleMode, referenceDate, group.weekStartDay, group.customWeekStartEpochDay)
 
     val batch = db.batch()
-    if (!closePreviousCycleId.isNullOrBlank()) {
+    if (safeCloseCycleId != null) {
       batch.update(
-        groupRef.collection("cycles").document(closePreviousCycleId),
+        groupRef.collection("cycles").document(safeCloseCycleId),
         mapOf("status" to CycleStatus.CLOSED.name, "updatedAt" to FieldValue.serverTimestamp()),
       )
     }
     batch.set(
       cycleRef,
       mapOf(
-        "groupId" to group.id,
+        "groupId" to safeGroupId,
         "memberUids" to group.memberUids,
         "label" to label,
         "cycleType" to cycleMode.name,
@@ -2099,15 +2167,19 @@ class MessRepository(
     customWeekStartEpochDay: Long,
   ): Result<Unit> = runCatching {
     requireUserId()
+    val safeGroupId = MessInputValidator.requireValidId(group.id, "group")
+    val cleanGroupName = MessInputValidator.sanitizeSingleLine(name, 80)
+    require(cleanGroupName.isNotEmpty()) { "Mess name cannot be empty." }
+    val cleanCurrency = MessInputValidator.sanitizeSingleLine(currencySymbol, 6).ifBlank { "৳" }
     require(weekStartDay in 1..7) { "Choose a valid week-start day." }
     require(customWeekStartEpochDay >= -1L) { "Choose a valid custom week-start date." }
-    val groupRef = db.collection("messGroups").document(group.id)
+    val groupRef = db.collection("messGroups").document(safeGroupId)
     try {
       groupRef
         .update(
           mapOf(
-            "name" to name.trim().take(80),
-            "currencySymbol" to currencySymbol.ifBlank { "৳" }.take(6),
+            "name" to cleanGroupName,
+            "currencySymbol" to cleanCurrency,
             "cycleMode" to cycleMode.name,
             "weekStartDay" to weekStartDay,
             "customWeekStartEpochDay" to customWeekStartEpochDay,
@@ -2130,13 +2202,15 @@ class MessRepository(
     imported: ImportedWorkbookData,
   ): Result<Pair<Int, Int>> = runCatching {
     val uid = requireUserId()
-    val groupRef = db.collection("messGroups").document(group.id)
+    val safeGroupId = MessInputValidator.requireValidId(group.id, "group")
+    val safeCycleId = MessInputValidator.requireValidId(cycleId, "cycle")
+    val groupRef = db.collection("messGroups").document(safeGroupId)
     val memberIdByName =
-      existingMembers.associate { it.name.trim().lowercase() to it.id }.toMutableMap()
+      existingMembers.associate { MessInputValidator.sanitizeSingleLine(it.name, 60).lowercase() to it.id }.toMutableMap()
 
     val newMemberKeys =
       imported.memberNames
-        .map { it.trim().lowercase() }
+        .map { MessInputValidator.sanitizeSingleLine(it, 60).lowercase() }
         .filter { it.isNotEmpty() && !memberIdByName.containsKey(it) }
         .distinct()
     if (newMemberKeys.isNotEmpty()) {
@@ -2146,7 +2220,8 @@ class MessRepository(
     val batchOps = mutableListOf<(com.google.firebase.firestore.WriteBatch) -> Unit>()
 
     imported.memberNames.forEach { rawName ->
-      val key = rawName.trim().lowercase()
+      val cleanMemberName = MessInputValidator.sanitizeSingleLine(rawName, 60)
+      val key = cleanMemberName.lowercase()
       if (key.isNotEmpty() && !memberIdByName.containsKey(key)) {
         val newMemberRef = groupRef.collection("members").document()
         memberIdByName[key] = newMemberRef.id
@@ -2154,9 +2229,9 @@ class MessRepository(
           batch.set(
             newMemberRef,
             mapOf(
-              "groupId" to group.id,
+              "groupId" to safeGroupId,
               "memberUids" to group.memberUids,
-              "name" to rawName.trim().take(60),
+              "name" to cleanMemberName,
               "linkedUid" to "",
               "role" to MemberRole.MEMBER.name,
               "isActive" to true,
@@ -2176,9 +2251,12 @@ class MessRepository(
 
     val resolvedMeals =
       imported.meals.mapNotNull { meal ->
-        val memberId = memberIdByName[meal.memberName.trim().lowercase()] ?: return@mapNotNull null
-        val entryId = "${cycleId}_${meal.dateEpochDay}_${memberId}"
-        Triple(meal, memberId, entryId)
+        val memberId = memberIdByName[MessInputValidator.sanitizeSingleLine(meal.memberName, 60).lowercase()] ?: return@mapNotNull null
+        val safeMealMemberId = MessInputValidator.requireValidId(memberId, "member")
+        val safeDay = MessInputValidator.validateEpochDay(meal.dateEpochDay)
+        MessInputValidator.validateMealCounts(meal.lunch, meal.dinner, meal.guestMeals)
+        val entryId = "${safeCycleId}_${safeDay}_${safeMealMemberId}"
+        Triple(meal.copy(dateEpochDay = safeDay), safeMealMemberId, entryId)
       }
 
     val unindexedExistingIds =
@@ -2224,8 +2302,8 @@ class MessRepository(
           batch.set(
             mealRef,
             mapOf(
-              "groupId" to group.id,
-              "cycleId" to cycleId,
+              "groupId" to safeGroupId,
+              "cycleId" to safeCycleId,
               "memberUids" to group.memberUids,
               "memberId" to memberId,
               "dateEpochDay" to meal.dateEpochDay,
@@ -2242,26 +2320,33 @@ class MessRepository(
     }
 
     imported.transactions.forEach { tx ->
+      MessInputValidator.validateTransactionAmount(tx.amount)
+      val safeTxDay = MessInputValidator.validateEpochDay(tx.dateEpochDay)
+      val safeTxType =
+        TransactionType.entries.firstOrNull { it.name == tx.type }?.name ?: TransactionType.BAZAAR.name
+      val cleanTxTitle = MessInputValidator.sanitizeSingleLine(tx.title, 100).ifBlank { safeTxType }
+      val cleanTxNotes = MessInputValidator.sanitizeNotes(tx.notes, 300)
       val payerId =
         if (tx.payerName.isBlank() || tx.payerName.equals("Mess Pool", ignoreCase = true)) {
           MessTransaction.POOL_PAYER_ID
         } else {
-          memberIdByName[tx.payerName.trim().lowercase()] ?: MessTransaction.POOL_PAYER_ID
+          memberIdByName[MessInputValidator.sanitizeSingleLine(tx.payerName, 60).lowercase()]
+            ?: MessTransaction.POOL_PAYER_ID
         }
       val txRef = groupRef.collection("transactions").document()
       batchOps.add { batch ->
         batch.set(
           txRef,
           mapOf(
-            "groupId" to group.id,
-            "cycleId" to cycleId,
+            "groupId" to safeGroupId,
+            "cycleId" to safeCycleId,
             "memberUids" to group.memberUids,
-            "type" to tx.type,
-            "title" to tx.title,
-            "notes" to tx.notes,
+            "type" to safeTxType,
+            "title" to cleanTxTitle,
+            "notes" to cleanTxNotes,
             "amount" to tx.amount,
             "paidByMemberId" to payerId,
-            "dateEpochDay" to tx.dateEpochDay,
+            "dateEpochDay" to safeTxDay,
             "createdByUid" to uid,
             "createdAt" to FieldValue.serverTimestamp(),
             "updatedAt" to FieldValue.serverTimestamp(),

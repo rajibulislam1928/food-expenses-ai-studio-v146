@@ -22,6 +22,7 @@ import com.example.data.repository.MessRepository
 import com.example.notifications.AppVisibilityTracker
 import com.example.notifications.MessBackgroundSyncWorker
 import com.example.notifications.MessNotificationHelper
+import com.example.security.AppCheckInitializer
 import com.example.ui.MessTab
 import com.example.ui.MessViewModel
 import com.example.ui.screens.AuthScreen
@@ -45,6 +46,7 @@ class MainActivity : ComponentActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
     enableEdgeToEdge()
+    AppCheckInitializer.install()
     MessNotificationHelper.ensureChannel(applicationContext)
     handleNotificationIntent(intent)
     setContent {
@@ -93,11 +95,17 @@ private fun AppNavigation(
   pendingDeepLink: NotificationDeepLink?,
   onConsumeDeepLink: () -> Unit,
 ) {
+  val context = LocalContext.current
   val currentUser by
     Firebase.auth.authStateFlow().collectAsStateWithLifecycle(initialValue = Firebase.auth.currentUser)
 
   val user = currentUser
-  if (user == null) {
+  LaunchedEffect(user?.uid, user?.isAnonymous) {
+    if (user != null && user.isAnonymous) {
+      signOutUser(context.applicationContext)
+    }
+  }
+  if (user == null || user.isAnonymous) {
     AuthScreen(onAuthSuccess = {})
   } else {
     key(user.uid) {

@@ -1,12 +1,20 @@
 package com.example.data.repository
 
 import com.example.base.FirestoreEmulatorTestBase
+import com.example.data.export.XlsxCodec
 import com.example.data.model.CycleMode
+import com.example.data.model.CycleStatus
+import com.example.data.model.MealEntry
+import com.example.data.model.MessCycle
 import com.example.data.model.MessGroup
 import com.example.data.model.MessMember
+import com.example.data.model.MessTransaction
 import com.example.data.model.TransactionType
+import com.example.domain.MessCalculator
 import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.Source
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.time.LocalDate
 import java.util.UUID
 import kotlinx.coroutines.flow.first
@@ -952,6 +960,113 @@ class MessRepositoryRuleTest : FirestoreEmulatorTestBase() {
     assertEquals(2.0, savedMeal.getDouble("guestMeals") ?: 0.0, 0.001)
     val savedTx = groupRef.collection("transactions").document("tx_stale_$suffix").get(Source.SERVER).await()
     assertTrue(savedTx.exists())
+  }
+
+  @Test
+  fun securityAudit_repositoryRejectsInvalidInputs_andUnauthenticatedWritesBlocked() = runBlocking {
+    val suffix = UUID.randomUUID().toString().take(8)
+    val mgrUid = signInTestUser("val_mgr_$suffix@test.com")
+    val repo = MessRepository(firestore, auth)
+    val groupId = withTimeout(DEFAULT_TIMEOUT_MS) {
+      repo.createMessGroup(
+        name = "Validation Group $suffix",
+        currencySymbol = "₹",
+        cycleMode = CycleMode.MONTHLY,
+        creatorMemberName = "Manager",
+      ).getOrThrow()
+    }
+    val group = firestore.collection("messGroups").document(groupId).get(Source.SERVER).await().toObject(MessGroup::class.java)!!
+    val mgrMember = firestore.collection("messGroups").document(groupId).collection("members")
+      .whereEqualTo("linkedUid", mgrUid).get(Source.SERVER).await().toObjects(MessMember::class.java).single()
+    val today = LocalDate.now().toEpochDay()
+
+    // Invalid IDs, negative/huge counts, zero amount, and out-of-range dates must fail BEFORE hitting Firestore
+    assertTrue(
+      repo.upsertMealEntry(group, group.activeCycleId, "bad/../id", today, 1.0, 1.0, 0.0).isFailure
+    )
+    assertTrue(
+      repo.upsertMealEntry(group, group.activeCycleId, mgrMember.id, today, -1.0, 1.0, 0.0).isFailure
+    )
+    assertTrue(
+      repo.upsertMealEntry(group, group.activeCycleId, mgrMember.id, 999_999_999_999L, 1.0, 1.0, 0.0).isFailure
+    )
+    assertTrue(
+      repo.addTransaction(group, group.activeCycleId, TransactionType.BAZAAR, "Zero", "", 0.0, mgrMember.id, today).isFailure
+    )
+
+    // Signed-out user must fail clearly without crashing
+    auth.signOut()
+    val signedOutRes = repo.upsertMealEntry(group, group.activeCycleId, mgrMember.id, today, 1.0, 1.0, 0.0)
+    assertTrue(signedOutRes.isFailure)
+    assertTrue(signedOutRes.exceptionOrNull()?.message?.contains("Unauthenticated") == true)
+  }
+
+  @Test
+  fun backupAndRestore_roundTripsWorkbookIntoEmulatorGroupCycle() = runBlocking {
+    val suffix = UUID.randomUUID().toString().take(8)
+    val mgrUid = signInTestUser("backup_mgr_$suffix@test.com")
+    val srcRepo = MessRepository(firestore, auth)
+    val groupId = withTimeout(DEFAULT_TIMEOUT_MS) {
+      srcRepo.createMessGroup(
+        name = "Source Mess $suffix",
+        currencySymbol = "৳",
+        cycleMode = CycleMode.MONTHLY,
+        creatorMemberName = "Alice",
+        initialMemberNames = listOf("Bob"),
+      ).getOrThrow()
+    }
+    val groupRef = firestore.collection("messGroups").document(groupId)
+    val group = groupRef.get(Source.SERVER).await().toObject(MessGroup::class.java)!!
+    val members = groupRef.collection("members").get(Source.SERVER).await().toObjects(MessMember::class.java)
+    val alice = members.first { it.linkedUid == mgrUid }
+    val bob = members.first { it.name == "Bob" }
+    val cycle = groupRef.collection("cycles").document(group.activeCycleId).get(Source.SERVER).await().toObject(MessCycle::class.java)!!
+    val today = LocalDate.now().toEpochDay()
+
+    val meals =
+      listOf(
+        MealEntry(id = "e1", groupId = groupId, cycleId = cycle.id, memberUids = group.memberUids, memberId = alice.id, dateEpochDay = today, lunch = 1.0, dinner = 1.0, guestMeals = 2.0, updatedByUid = mgrUid),
+        MealEntry(id = "e2", groupId = groupId, cycleId = cycle.id, memberUids = group.memberUids, memberId = bob.id, dateEpochDay = today, lunch = 1.0, dinner = 0.0, guestMeals = 0.0, updatedByUid = mgrUid),
+      )
+    val transactions =
+      listOf(
+        MessTransaction(id = "t1", groupId = groupId, cycleId = cycle.id, memberUids = group.memberUids, type = TransactionType.BAZAAR.name, title = "Backup Rice & Fish", notes = "Restored item", amount = 500.0, paidByMemberId = alice.id, dateEpochDay = today, createdByUid = mgrUid),
+      )
+    val summary = MessCalculator.calculateCycleSummary(cycle, members, meals, transactions, group.breakfastWeight)
+
+    val out = ByteArrayOutputStream()
+    XlsxCodec.writeWorkbook(out, group, cycle, summary, members, meals, transactions)
+    val imported = XlsxCodec.readWorkbook(ByteArrayInputStream(out.toByteArray()))
+    assertEquals(2, imported.meals.size)
+    assertEquals(1, imported.transactions.size)
+
+    // Restore exported workbook into a clean target group in Firebase Emulator
+    val restoreGroupId = withTimeout(DEFAULT_TIMEOUT_MS) {
+      srcRepo.createMessGroup(
+        name = "Restored Mess $suffix",
+        currencySymbol = "৳",
+        cycleMode = CycleMode.MONTHLY,
+        creatorMemberName = "Alice",
+      ).getOrThrow()
+    }
+    val restoreGroupRef = firestore.collection("messGroups").document(restoreGroupId)
+    val restoreGroup = restoreGroupRef.get(Source.SERVER).await().toObject(MessGroup::class.java)!!
+    val restoreMembers = restoreGroupRef.collection("members").get(Source.SERVER).await().toObjects(MessMember::class.java)
+
+    val (mealCount, txCount) =
+      withTimeout(10_000L) {
+        srcRepo.importWorkbookIntoCycle(restoreGroup, restoreGroup.activeCycleId, restoreMembers, imported).getOrThrow()
+      }
+    assertEquals(2, mealCount)
+    assertEquals(1, txCount)
+
+    val restoredMeals = restoreGroupRef.collection("mealEntries").get(Source.SERVER).await().toObjects(MealEntry::class.java)
+    val restoredTxs = restoreGroupRef.collection("transactions").get(Source.SERVER).await().toObjects(MessTransaction::class.java)
+    assertEquals(2, restoredMeals.size)
+    assertEquals(2.0, restoredMeals.sumOf { it.guestMeals }, 0.001)
+    assertEquals(1, restoredTxs.size)
+    assertEquals("Backup Rice & Fish", restoredTxs.single().title)
+    assertEquals(500.0, restoredTxs.single().amount, 0.001)
   }
 
   private companion object {

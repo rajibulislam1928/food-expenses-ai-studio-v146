@@ -14,6 +14,7 @@ import androidx.work.WorkerParameters
 import com.example.data.preferences.NotificationPreferences
 import com.example.data.repository.MessRepository
 import com.example.domain.MessCalculator
+import com.example.security.SecurityAuditLogger
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
 import java.util.concurrent.TimeUnit
@@ -75,7 +76,7 @@ class MessBackgroundSyncWorker(
     } catch (cancel: CancellationException) {
       throw cancel
     } catch (err: Exception) {
-      Log.w(TAG, "Background activity sync failed: ${err.message}")
+      Log.w(TAG, "Background activity sync failed: ${SecurityAuditLogger.redactSensitiveText(err.message)}")
       if (runAttemptCount < 2) Result.retry() else Result.success()
     }
   }

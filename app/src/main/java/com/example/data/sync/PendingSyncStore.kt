@@ -6,6 +6,8 @@ import com.example.data.model.MealEntry
 import com.example.data.model.MessGroup
 import com.example.data.model.MessTransaction
 import com.example.domain.BulkBazaarItem
+import com.example.security.KeystoreAesGcmCipher
+import com.example.security.LocalPayloadCipher
 import java.util.UUID
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -113,20 +115,37 @@ class InMemoryPendingSyncPersistence : PendingSyncPersistence {
   }
 }
 
-class SharedPrefsPendingSyncPersistence(context: Context) : PendingSyncPersistence {
+class SharedPrefsPendingSyncPersistence(
+  context: Context,
+  private val cipher: LocalPayloadCipher? =
+    if (KeystoreAesGcmCipher.isAvailable()) KeystoreAesGcmCipher() else null,
+) : PendingSyncPersistence {
   private val prefs: SharedPreferences =
     context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
   override fun load(userId: String): List<PendingSyncOp> {
     if (userId.isBlank()) return emptyList()
     val raw = prefs.getString(keyFor(userId), null) ?: return emptyList()
-    return runCatching { decodeOpsJson(raw) }.getOrDefault(emptyList())
+    val jsonText =
+      if (raw.startsWith(KeystoreAesGcmCipher.ENCRYPTED_PREFIX)) {
+        runCatching { cipher?.decrypt(raw) }.getOrNull() ?: return emptyList()
+      } else {
+        // Legacy plaintext entry from earlier builds: read once then re-encrypt on next save.
+        raw
+      }
+    return runCatching { decodeOpsJson(jsonText) }.getOrDefault(emptyList())
   }
 
   override fun save(userId: String, ops: List<PendingSyncOp>) {
     if (userId.isBlank()) return
     val encoded = encodeOpsJson(ops)
-    prefs.edit().putString(keyFor(userId), encoded).apply()
+    val stored =
+      if (cipher != null) {
+        runCatching { cipher.encrypt(encoded) }.getOrElse { encoded }
+      } else {
+        encoded
+      }
+    prefs.edit().putString(keyFor(userId), stored).apply()
   }
 
   private fun keyFor(userId: String): String = "queue_$userId"

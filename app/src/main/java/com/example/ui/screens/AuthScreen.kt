@@ -78,6 +78,8 @@ import com.example.auth.LoginThrottlePreferences
 import com.example.auth.attemptAutoSignIn
 import com.example.auth.findActivity
 import com.example.auth.signInOrSwitchWithGoogle
+import com.example.security.MessInputValidator
+import com.example.security.SecurityAuditLogger
 import com.example.ui.theme.GlassDivider
 import com.example.ui.theme.LiquidGlassBackdrop
 import com.example.ui.theme.LiquidGlassCard
@@ -102,6 +104,8 @@ import kotlinx.coroutines.withContext
 fun AuthScreen(
   onAuthSuccess: () -> Unit,
   loginThrottlePreferences: LoginThrottlePreferences? = null,
+  signInWithEmailAction: (suspend (String, String) -> Unit)? = null,
+  createAccountWithEmailAction: (suspend (String, String) -> Unit)? = null,
 ) {
   val context = LocalContext.current
   val scope = rememberCoroutineScope()
@@ -354,7 +358,10 @@ fun AuthScreen(
 
           OutlinedTextField(
             value = email,
-            onValueChange = { email = it; errorMessage = null },
+            onValueChange = {
+              email = MessInputValidator.normalizeEmailInput(it)
+              errorMessage = null
+            },
             modifier = Modifier.fillMaxWidth().testTag("email_field"),
             label = { Text("Email") },
             singleLine = true,
@@ -366,7 +373,10 @@ fun AuthScreen(
 
           OutlinedTextField(
             value = password,
-            onValueChange = { password = it; errorMessage = null },
+            onValueChange = {
+              if (it.length <= 128) password = it
+              errorMessage = null
+            },
             modifier = Modifier.fillMaxWidth().testTag("password_field"),
             label = { Text("Password") },
             singleLine = true,
@@ -430,7 +440,7 @@ fun AuthScreen(
             Surface(
               color = MaterialTheme.colorScheme.errorContainer,
               shape = RoundedCornerShape(14.dp),
-              modifier = Modifier.fillMaxWidth(),
+              modifier = Modifier.fillMaxWidth().testTag("auth_error_banner"),
             ) {
               Text(
                 text = it,
@@ -453,7 +463,7 @@ fun AuthScreen(
 
           OutlinedButton(
             onClick = {
-              val cleanEmail = email.trim()
+              val cleanEmail = MessInputValidator.normalizeEmailInput(email)
               when {
                 cleanEmail.isBlank() -> errorMessage = "Enter your email address."
                 !android.util.Patterns.EMAIL_ADDRESS.matcher(cleanEmail).matches() ->
@@ -474,7 +484,11 @@ fun AuthScreen(
                           errorMessage = null
                           return@launch
                         }
-                        Firebase.auth.createUserWithEmailAndPassword(cleanEmail, password).await()
+                        if (createAccountWithEmailAction != null) {
+                          createAccountWithEmailAction(cleanEmail, password)
+                        } else {
+                          Firebase.auth.createUserWithEmailAndPassword(cleanEmail, password).await()
+                        }
                         throttle.clearSignUpFailures(cleanEmail)
                         throttle.clearSignInFailures(cleanEmail)
                         throttleRefreshTick++
@@ -486,7 +500,11 @@ fun AuthScreen(
                           errorMessage = null
                           return@launch
                         }
-                        Firebase.auth.signInWithEmailAndPassword(cleanEmail, password).await()
+                        if (signInWithEmailAction != null) {
+                          signInWithEmailAction(cleanEmail, password)
+                        } else {
+                          Firebase.auth.signInWithEmailAndPassword(cleanEmail, password).await()
+                        }
                         throttle.clearSignInFailures(cleanEmail)
                         throttleRefreshTick++
                         onAuthSuccess()
@@ -502,24 +520,28 @@ fun AuthScreen(
                           (e is FirebaseAuthException && e.errorCode == "ERROR_TOO_MANY_REQUESTS")
                       ) {
                         if (isCreatingAccount) {
-                          throttle.recordSignUpFailure(cleanEmail, forceLock = true)
+                          val locked = throttle.recordSignUpFailure(cleanEmail, forceLock = true)
+                          SecurityAuditLogger.logAuthFailure(cleanEmail, locked = true, attemptCount = locked.failedCount)
                         } else {
-                          throttle.recordSignInFailure(cleanEmail, forceLock = true)
+                          val locked = throttle.recordSignInFailure(cleanEmail, forceLock = true)
+                          SecurityAuditLogger.logAuthFailure(cleanEmail, locked = true, attemptCount = locked.failedCount)
                         }
                         throttleRefreshTick++
                         errorMessage = null
                       } else if (isCreatingAccount) {
-                        throttle.recordSignUpFailure(cleanEmail)
+                        val updated = throttle.recordSignUpFailure(cleanEmail)
+                        SecurityAuditLogger.logAuthFailure(
+                          cleanEmail,
+                          locked = updated.lockedUntilMillis > 0L,
+                          attemptCount = updated.failedCount,
+                        )
                         throttleRefreshTick++
                         errorMessage =
                           when (e) {
                             is FirebaseAuthWeakPasswordException ->
                               "Use a stronger password with at least 6 characters."
-                            is FirebaseAuthInvalidCredentialsException ->
-                              "Enter a valid email address."
-                            is FirebaseAuthUserCollisionException ->
-                              "Could not create account with that email. Try signing in or resetting your password."
-                            else -> "Account creation failed. Please try again."
+                            else ->
+                              "Could not create account. Please verify your details or try signing in."
                           }
                       } else if (
                         e is FirebaseAuthInvalidCredentialsException ||
@@ -527,17 +549,28 @@ fun AuthScreen(
                           e is FirebaseAuthException
                       ) {
                         val updated = throttle.recordSignInFailure(cleanEmail)
+                        SecurityAuditLogger.logAuthFailure(
+                          cleanEmail,
+                          locked = updated.lockedUntilMillis > 0L,
+                          attemptCount = updated.failedCount,
+                        )
                         throttleRefreshTick++
-                        val remainingAttempts =
-                          (LoginThrottlePolicy.MAX_FAILED_ATTEMPTS - updated.failedCount).coerceAtLeast(0)
                         errorMessage =
                           if (updated.lockedUntilMillis > 0L) {
                             null
                           } else {
-                            "Incorrect email or password. $remainingAttempts ${if (remainingAttempts == 1) "attempt" else "attempts"} remaining before a 15-minute lock."
+                            "Email or password is incorrect"
                           }
                       } else {
-                        errorMessage = "Sign in failed. Please try again."
+                        val updated = throttle.recordSignInFailure(cleanEmail)
+                        SecurityAuditLogger.logAuthFailure(
+                          cleanEmail,
+                          locked = updated.lockedUntilMillis > 0L,
+                          attemptCount = updated.failedCount,
+                        )
+                        throttleRefreshTick++
+                        errorMessage =
+                          if (updated.lockedUntilMillis > 0L) null else "Email or password is incorrect"
                       }
                     } finally {
                       isLoading = false

@@ -2,6 +2,7 @@ package com.example.data
 
 import android.util.Log
 import com.example.BuildConfig
+import com.example.security.SecurityAuditLogger
 import com.google.firebase.FirebaseNetworkException
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FirebaseFirestoreException
@@ -46,11 +47,21 @@ fun handleFirestoreError(
       put("providerIds", JSONArray(providerIds))
     }
 
+  val safePath = SecurityAuditLogger.redactPath(path)
+  val rawMsg = SecurityAuditLogger.redactSensitiveText(rootError.message ?: rootError.toString())
+
+  if (rootError is FirebaseFirestoreException &&
+    (rootError.code == FirebaseFirestoreException.Code.PERMISSION_DENIED ||
+      rootError.code == FirebaseFirestoreException.Code.UNAUTHENTICATED)
+  ) {
+    SecurityAuditLogger.logEvent(rootError.code.name, "op=${operationType.value} path=$safePath")
+  }
+
   val errorInfoJson =
     JSONObject().apply {
-      put("error", rootError.message ?: rootError.toString())
+      put("error", rawMsg)
       put("operationType", operationType.value)
-      put("path", path)
+      put("path", safePath)
       put("authInfo", authInfoJson)
     }
 
@@ -58,7 +69,7 @@ fun handleFirestoreError(
   if (BuildConfig.DEBUG) {
     Log.e("FirestoreError", "Firestore Error: $jsonString")
   } else {
-    Log.w("FirestoreError", "Firestore ${operationType.value} failed at $path")
+    Log.w("FirestoreError", "Firestore ${operationType.value} failed at $safePath")
   }
   return jsonString
 }
@@ -124,10 +135,10 @@ fun formatFirestoreActionError(error: Throwable, actionLabel: String): String {
     return "$actionLabel timed out waiting for Firestore server."
   }
   if (causes.any { it is FirebaseNetworkException || it is IOException }) {
-    val msg = root.localizedMessage?.trim().orEmpty()
+    val msg = SecurityAuditLogger.redactSensitiveText(root.localizedMessage)
     return if (msg.isNotEmpty()) "$actionLabel network error: $msg"
     else "$actionLabel network error. Check internet connection."
   }
-  return root.localizedMessage?.trim()?.takeIf { it.isNotEmpty() }
+  return SecurityAuditLogger.redactSensitiveText(root.localizedMessage).takeIf { it.isNotEmpty() }
     ?: "$actionLabel failed."
 }
