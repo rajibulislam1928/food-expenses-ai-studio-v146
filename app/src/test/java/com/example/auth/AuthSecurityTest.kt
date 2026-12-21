@@ -1,6 +1,7 @@
 package com.example.auth
 
 import android.content.Context
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -73,9 +74,10 @@ class AuthSecurityTest {
 
   @Test
   fun wrongPasswordAndUnknownUser_showIdenticalGenericError_withoutEnumeratingAccount() {
+    var nowMs = 1_000_000L
     val wrongPassEmail = "wrong_${UUID.randomUUID()}@example.com"
     val unknownEmail = "missing_${UUID.randomUUID()}@example.com"
-    val throttle = LoginThrottlePreferences(context, clock = { 1_000_000L })
+    val throttle = LoginThrottlePreferences(context, clock = { nowMs })
 
     composeRule.setContent {
       MessExpenseTheme {
@@ -101,8 +103,13 @@ class AuthSecurityTest {
     }
     composeRule.onNodeWithTag("auth_error_banner").assertTextContains("Email or password is incorrect")
 
+    nowMs += 5_000L
     composeRule.onNodeWithTag("email_field").performScrollTo().performTextReplacement(unknownEmail)
     composeRule.onNodeWithTag("password_field").performScrollTo().performTextReplacement("wrongpass")
+    composeRule.waitUntil(5_000L) {
+      val nodes = composeRule.onAllNodesWithTag("email_auth_button").fetchSemanticsNodes()
+      nodes.singleOrNull()?.config?.contains(SemanticsProperties.Disabled) == false
+    }
     composeRule.onNodeWithTag("email_auth_button").performScrollTo().performClick()
     composeRule.waitUntil(3_000L) {
       composeRule.onAllNodesWithTag("auth_error_banner").fetchSemanticsNodes().isNotEmpty()
@@ -138,6 +145,10 @@ class AuthSecurityTest {
     repeat(LoginThrottlePolicy.MAX_FAILED_ATTEMPTS) { attempt ->
       if (attempt > 0) {
         nowMs += 20_000L
+        composeRule.waitUntil(5_000L) {
+          val nodes = composeRule.onAllNodesWithTag("email_auth_button").fetchSemanticsNodes()
+          nodes.singleOrNull()?.config?.contains(SemanticsProperties.Disabled) == false
+        }
       }
       composeRule.onNodeWithTag("email_auth_button").performScrollTo().performClick()
       composeRule.waitUntil(3_000L) {

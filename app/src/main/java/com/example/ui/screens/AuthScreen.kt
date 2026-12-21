@@ -65,6 +65,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -146,7 +147,13 @@ fun AuthScreen(
       var current = currentGate()
       throttleCheck = current
       while (current !is LoginCheckResult.Allowed) {
-        delay(1000L)
+        val waitMs =
+          when (val activeGate = current) {
+            is LoginCheckResult.Throttled -> minOf(activeGate.remainingMillis, 1000L).coerceAtLeast(100L)
+            is LoginCheckResult.Locked -> minOf(activeGate.remainingMillis, 1000L).coerceAtLeast(100L)
+            LoginCheckResult.Allowed -> 1000L
+          }
+        delay(waitMs)
         current = currentGate()
         throttleCheck = current
       }
@@ -405,7 +412,7 @@ fun AuthScreen(
               Surface(
                 color = MaterialTheme.colorScheme.errorContainer,
                 shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.fillMaxWidth().testTag("auth_throttle_banner"),
+                modifier = Modifier.fillMaxWidth().semantics(mergeDescendants = true) {}.testTag("auth_throttle_banner"),
               ) {
                 Text(
                   text =
@@ -421,7 +428,7 @@ fun AuthScreen(
               Surface(
                 color = MaterialTheme.colorScheme.secondaryContainer,
                 shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.fillMaxWidth().testTag("auth_throttle_banner"),
+                modifier = Modifier.fillMaxWidth().semantics(mergeDescendants = true) {}.testTag("auth_throttle_banner"),
               ) {
                 Text(
                   text =
@@ -440,7 +447,7 @@ fun AuthScreen(
             Surface(
               color = MaterialTheme.colorScheme.errorContainer,
               shape = RoundedCornerShape(14.dp),
-              modifier = Modifier.fillMaxWidth().testTag("auth_error_banner"),
+              modifier = Modifier.fillMaxWidth().semantics(mergeDescendants = true) {}.testTag("auth_error_banner"),
             ) {
               Text(
                 text = it,
