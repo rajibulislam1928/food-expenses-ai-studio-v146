@@ -97,7 +97,7 @@ class SecurityHardeningTest {
     val prefs = context.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
     prefs.edit().clear().commit()
 
-    val persistence = SharedPrefsPendingSyncPersistence(context, prefsName = prefsName, cipher = cipher)
+    val persistence = SharedPrefsPendingSyncPersistence(context, cipher = cipher, prefsName = prefsName)
     val ops =
       listOf(
         UpsertMealOp(
@@ -124,7 +124,7 @@ class SecurityHardeningTest {
       )
 
     persistence.save("uid_1", ops)
-    val storedRaw = prefs.getString("ops_uid_1", "").orEmpty()
+    val storedRaw = prefs.getString("queue_uid_1", "").orEmpty()
     assertTrue(storedRaw.startsWith(KeystoreAesGcmCipher.ENCRYPTED_PREFIX))
     assertFalse(storedRaw.contains("Secret Bazaar Onions"))
     assertFalse(storedRaw.contains("g_secret"))

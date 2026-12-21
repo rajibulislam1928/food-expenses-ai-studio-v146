@@ -119,9 +119,10 @@ class SharedPrefsPendingSyncPersistence(
   context: Context,
   private val cipher: LocalPayloadCipher? =
     if (KeystoreAesGcmCipher.isAvailable()) KeystoreAesGcmCipher() else null,
+  prefsName: String = PREFS_NAME,
 ) : PendingSyncPersistence {
   private val prefs: SharedPreferences =
-    context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    context.applicationContext.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
 
   override fun load(userId: String): List<PendingSyncOp> {
     if (userId.isBlank()) return emptyList()
@@ -139,12 +140,11 @@ class SharedPrefsPendingSyncPersistence(
   override fun save(userId: String, ops: List<PendingSyncOp>) {
     if (userId.isBlank()) return
     val encoded = encodeOpsJson(ops)
+    val activeCipher = cipher
     val stored =
-      if (cipher != null) {
-        runCatching { cipher.encrypt(encoded) }.getOrElse { encoded }
-      } else {
-        encoded
-      }
+      activeCipher?.let { safeCipher ->
+        runCatching { safeCipher.encrypt(encoded) }.getOrNull()
+      } ?: encoded
     prefs.edit().putString(keyFor(userId), stored).apply()
   }
 
