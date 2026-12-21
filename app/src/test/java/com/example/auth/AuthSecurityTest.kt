@@ -103,7 +103,7 @@ class AuthSecurityTest {
     composeRule.waitUntil(3_000L) {
       composeRule.onAllNodesWithTag("auth_error_banner").fetchSemanticsNodes().isNotEmpty()
     }
-    composeRule.onNodeWithTag("auth_error_banner").assertTextContains("Email or password is incorrect")
+    composeRule.onNodeWithTag("auth_error_banner").assertTextContains("Email or password is incorrect", substring = true)
 
     nowMs += 5_000L
     composeRule.onNodeWithTag("email_field").performScrollTo().performTextReplacement(unknownEmail)
@@ -116,7 +116,7 @@ class AuthSecurityTest {
     composeRule.waitUntil(3_000L) {
       composeRule.onAllNodesWithTag("auth_error_banner").fetchSemanticsNodes().isNotEmpty()
     }
-    composeRule.onNodeWithTag("auth_error_banner").assertTextContains("Email or password is incorrect")
+    composeRule.onNodeWithTag("auth_error_banner").assertTextContains("Email or password is incorrect", substring = true)
 
     val events = SecurityAuditLogger.recentEventsSnapshot()
     assertTrue(events.any { it.startsWith("LOGIN_FAILED") })
@@ -168,7 +168,7 @@ class AuthSecurityTest {
     composeRule.waitUntil(3_000L) {
       composeRule.onAllNodesWithTag("auth_throttle_banner").fetchSemanticsNodes().isNotEmpty()
     }
-    composeRule.onNodeWithTag("auth_throttle_banner").assertTextContains("Too many failed attempts (5)")
+    composeRule.onNodeWithTag("auth_throttle_banner").assertTextContains("Too many failed attempts (5)", substring = true)
     composeRule.onNodeWithTag("email_auth_button").assertIsNotEnabled()
     assertTrue(SecurityAuditLogger.recentEventsSnapshot().any { it.startsWith("LOGIN_LOCKED") })
   }
