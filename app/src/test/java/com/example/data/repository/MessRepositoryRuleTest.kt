@@ -1032,7 +1032,7 @@ class MessRepositoryRuleTest : FirestoreEmulatorTestBase() {
       listOf(
         MessTransaction(id = "t1", groupId = groupId, cycleId = cycle.id, memberUids = group.memberUids, type = TransactionType.BAZAAR.name, title = "Backup Rice & Fish", notes = "Restored item", amount = 500.0, paidByMemberId = alice.id, dateEpochDay = today, createdByUid = mgrUid),
       )
-    val summary = MessCalculator.calculateCycleSummary(cycle, members, meals, transactions, group.breakfastWeight)
+    val summary = MessCalculator.computeCycleSummary(members, meals, transactions)
 
     val out = ByteArrayOutputStream()
     XlsxCodec.writeWorkbook(out, group, cycle, summary, members, meals, transactions)

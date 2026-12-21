@@ -16,6 +16,7 @@ import com.example.data.sync.SharedPrefsPendingSyncPersistence
 import com.example.data.sync.UpsertMealOp
 import com.example.ui.ProfilePhotoCodec
 import com.example.update.AppUpdater
+import com.example.update.isAllowedGitHubHttpsUrl
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -189,9 +190,9 @@ class SecurityHardeningTest {
     assertFalse(AppUpdater.isTrustedSignerDigests(setOf("deadbeef"), setOf(pinned)))
     assertFalse(AppUpdater.isTrustedSignerDigests(emptySet(), setOf(pinned)))
 
-    assertTrue(AppUpdater.isAllowedGitHubHttpsUrl("https://github.com/rajibulislam1928/food-expenses-ai-studio-v146/releases/download/v1.4.26/app.apk"))
-    assertFalse(AppUpdater.isAllowedGitHubHttpsUrl("http://github.com/rajibulislam1928/food-expenses-ai-studio-v146/releases/latest"))
-    assertFalse(AppUpdater.isAllowedGitHubHttpsUrl("https://evil.example.com/app.apk"))
+    assertTrue(isAllowedGitHubHttpsUrl("https://github.com/rajibulislam1928/food-expenses-ai-studio-v146/releases/download/v1.4.26/app.apk"))
+    assertFalse(isAllowedGitHubHttpsUrl("http://github.com/rajibulislam1928/food-expenses-ai-studio-v146/releases/latest"))
+    assertFalse(isAllowedGitHubHttpsUrl("https://evil.example.com/app.apk"))
   }
 
   @Test
