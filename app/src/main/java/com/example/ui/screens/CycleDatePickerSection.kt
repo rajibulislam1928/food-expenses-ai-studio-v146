@@ -1,25 +1,40 @@
 package com.example.ui.screens
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.CalendarMonth
-import androidx.compose.material3.DatePicker
-import androidx.compose.material3.DatePickerDialog
-import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Button
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -27,18 +42,38 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.example.R
 import com.example.data.model.MessCycle
+import com.example.security.MessInputValidator
 import com.example.ui.theme.LiquidGlassToggleChip
+import com.example.ui.theme.TabularNumberStyle
 import java.time.LocalDate
+import java.time.Month
+import java.time.YearMonth
 import java.time.format.DateTimeFormatter
+import java.time.format.TextStyle
 import java.util.Locale
 
-private const val MILLIS_PER_DAY = 86_400_000L
+private val FULL_DATE_DISPLAY_FORMAT = DateTimeFormatter.ofPattern("EEE, MMM d, yyyy", Locale.US)
+private val DAY_ACCESSIBILITY_FORMAT = DateTimeFormatter.ofPattern("MMMM d, yyyy", Locale.US)
+private val SHORT_CYCLE_FORMAT = DateTimeFormatter.ofPattern("MMM d", Locale.US)
+
+enum class MessDatePickerStep {
+  YEAR,
+  MONTH,
+  CALENDAR,
+}
 
 fun clampEpochDayToCycle(candidateEpochDay: Long, cycle: MessCycle?): Long {
   if (cycle == null || cycle.endDateEpochDay < cycle.startDateEpochDay) return candidateEpochDay
@@ -50,7 +85,524 @@ fun isEpochDayInCycle(epochDay: Long, cycle: MessCycle?): Boolean {
   return epochDay in cycle.startDateEpochDay..cycle.endDateEpochDay
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ThreePartDateHeader(
+  date: LocalDate,
+  tagPrefix: String,
+  onOpenStep: (MessDatePickerStep) -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  Row(
+    modifier = modifier.fillMaxWidth(),
+    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+    verticalAlignment = Alignment.CenterVertically,
+  ) {
+    DateHeaderPartChip(
+      caption = "Year",
+      value = date.year.toString(),
+      testTag = "${tagPrefix}_header_year",
+      onClick = { onOpenStep(MessDatePickerStep.YEAR) },
+      modifier = Modifier.weight(1f),
+    )
+    DateHeaderPartChip(
+      caption = "Month",
+      value = date.month.getDisplayName(TextStyle.SHORT, Locale.US),
+      testTag = "${tagPrefix}_header_month",
+      onClick = { onOpenStep(MessDatePickerStep.MONTH) },
+      modifier = Modifier.weight(1f),
+    )
+    DateHeaderPartChip(
+      caption = "Date",
+      value = date.dayOfMonth.toString(),
+      testTag = "${tagPrefix}_header_day",
+      onClick = { onOpenStep(MessDatePickerStep.CALENDAR) },
+      modifier = Modifier.weight(1f),
+    )
+  }
+}
+
+@Composable
+private fun DateHeaderPartChip(
+  caption: String,
+  value: String,
+  testTag: String,
+  onClick: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  Surface(
+    onClick = onClick,
+    shape = RoundedCornerShape(12.dp),
+    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+    modifier = modifier.height(48.dp).testTag(testTag),
+  ) {
+    Row(
+      modifier = Modifier.padding(horizontal = 10.dp),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+      Column {
+        Text(
+          text = caption,
+          style = MaterialTheme.typography.labelSmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Text(
+          text = value,
+          style = MaterialTheme.typography.labelLarge.merge(TabularNumberStyle),
+          fontWeight = FontWeight.Bold,
+          color = MaterialTheme.colorScheme.onSurface,
+          maxLines = 1,
+        )
+      }
+      Icon(
+        imageVector = Icons.Filled.ArrowDropDown,
+        contentDescription = "Choose $caption",
+        tint = MaterialTheme.colorScheme.primary,
+        modifier = Modifier.size(18.dp),
+      )
+    }
+  }
+}
+
+@Composable
+fun MessDatePickerDialog(
+  selectedEpochDay: Long,
+  initialStep: MessDatePickerStep = MessDatePickerStep.CALENDAR,
+  tagPrefix: String = "date",
+  confirmButtonLabel: String? = null,
+  minEpochDay: Long = MessInputValidator.MIN_EPOCH_DAY,
+  maxEpochDay: Long = MessInputValidator.MAX_EPOCH_DAY,
+  todayEpochDay: Long = LocalDate.now().toEpochDay(),
+  onDismiss: () -> Unit,
+  onConfirmDate: (Long) -> Unit,
+) {
+  val safeMin = minOf(minEpochDay, maxEpochDay)
+  val safeMax = maxOf(minEpochDay, maxEpochDay)
+  val minDate = remember(safeMin) { LocalDate.ofEpochDay(safeMin) }
+  val maxDate = remember(safeMax) { LocalDate.ofEpochDay(safeMax) }
+  val clampedInitial = selectedEpochDay.coerceIn(safeMin, safeMax)
+
+  var draftDate by
+    remember(clampedInitial, safeMin, safeMax) {
+      mutableStateOf(LocalDate.ofEpochDay(clampedInitial))
+    }
+  var displayedYearMonth by
+    remember(clampedInitial, safeMin, safeMax) {
+      mutableStateOf(YearMonth.from(LocalDate.ofEpochDay(clampedInitial)))
+    }
+  var activeStep by remember(clampedInitial, initialStep) { mutableStateOf(initialStep) }
+
+  val resolvedConfirmLabel = confirmButtonLabel ?: stringResource(R.string.confirm_date)
+
+  fun clampDate(candidate: LocalDate): LocalDate =
+    when {
+      candidate.isBefore(minDate) -> minDate
+      candidate.isAfter(maxDate) -> maxDate
+      else -> candidate
+    }
+
+  Dialog(
+    onDismissRequest = onDismiss,
+    properties = DialogProperties(usePlatformDefaultWidth = false),
+  ) {
+    Surface(
+      shape = RoundedCornerShape(24.dp),
+      tonalElevation = 6.dp,
+      color = MaterialTheme.colorScheme.surface,
+      modifier =
+        Modifier.fillMaxWidth()
+          .padding(horizontal = 16.dp)
+          .widthIn(max = 368.dp)
+          .testTag("${tagPrefix}_picker_dialog"),
+    ) {
+      Column(
+        modifier = Modifier.padding(18.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+      ) {
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.SpaceBetween,
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Text(
+            text = "Select Date",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+          TextButton(
+            onClick = {
+              val todayDate = clampDate(LocalDate.ofEpochDay(todayEpochDay))
+              draftDate = todayDate
+              displayedYearMonth = YearMonth.from(todayDate)
+              activeStep = MessDatePickerStep.CALENDAR
+            },
+            modifier = Modifier.testTag("${tagPrefix}_picker_today"),
+          ) {
+            Text("Today")
+          }
+        }
+
+        Text(
+          text = draftDate.format(FULL_DATE_DISPLAY_FORMAT),
+          style = MaterialTheme.typography.headlineSmall.merge(TabularNumberStyle),
+          fontWeight = FontWeight.Bold,
+          color = MaterialTheme.colorScheme.onSurface,
+        )
+
+        // 3 directly tappable header tabs inside the picker: Year, Month, Date
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          PickerStepTab(
+            label = draftDate.year.toString(),
+            selected = activeStep == MessDatePickerStep.YEAR,
+            testTag = "${tagPrefix}_picker_year",
+            onClick = { activeStep = MessDatePickerStep.YEAR },
+            modifier = Modifier.weight(1f),
+          )
+          PickerStepTab(
+            label = draftDate.month.getDisplayName(TextStyle.SHORT, Locale.US),
+            selected = activeStep == MessDatePickerStep.MONTH,
+            testTag = "${tagPrefix}_picker_month",
+            onClick = { activeStep = MessDatePickerStep.MONTH },
+            modifier = Modifier.weight(1f),
+          )
+          PickerStepTab(
+            label = draftDate.dayOfMonth.toString(),
+            selected = activeStep == MessDatePickerStep.CALENDAR,
+            testTag = "${tagPrefix}_picker_day",
+            onClick = {
+              displayedYearMonth = YearMonth.from(draftDate)
+              activeStep = MessDatePickerStep.CALENDAR
+            },
+            modifier = Modifier.weight(1f),
+          )
+        }
+
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+
+        Box(modifier = Modifier.fillMaxWidth().height(296.dp)) {
+          when (activeStep) {
+            MessDatePickerStep.YEAR -> {
+              val years = remember(minDate.year, maxDate.year) { (minDate.year..maxDate.year).toList() }
+              val targetIndex = (displayedYearMonth.year - minDate.year).coerceIn(0, (years.size - 1).coerceAtLeast(0))
+              val gridState =
+                rememberLazyGridState(initialFirstVisibleItemIndex = (targetIndex - 3).coerceAtLeast(0))
+              LazyVerticalGrid(
+                columns = GridCells.Fixed(3),
+                state = gridState,
+                contentPadding = PaddingValues(vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth().height(296.dp).testTag("${tagPrefix}_picker_year_grid"),
+              ) {
+                items(years, key = { it }) { year ->
+                  val isSelected = year == draftDate.year
+                  Surface(
+                    onClick = {
+                      val clampedMonth =
+                        clampDate(
+                          LocalDate.of(
+                            year,
+                            displayedYearMonth.month,
+                            minOf(draftDate.dayOfMonth, YearMonth.of(year, displayedYearMonth.month).lengthOfMonth()),
+                          )
+                        )
+                      draftDate = clampedMonth
+                      displayedYearMonth = YearMonth.from(clampedMonth)
+                      activeStep = MessDatePickerStep.MONTH
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                    color =
+                      if (isSelected) MaterialTheme.colorScheme.primary
+                      else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                    modifier = Modifier.height(44.dp).testTag("${tagPrefix}_picker_year_$year"),
+                  ) {
+                    Box(contentAlignment = Alignment.Center) {
+                      Text(
+                        text = year.toString(),
+                        style = MaterialTheme.typography.titleSmall.merge(TabularNumberStyle),
+                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                        color =
+                          if (isSelected) MaterialTheme.colorScheme.onPrimary
+                          else MaterialTheme.colorScheme.onSurface,
+                      )
+                    }
+                  }
+                }
+              }
+            }
+
+            MessDatePickerStep.MONTH -> {
+              Column(
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.fillMaxWidth(),
+              ) {
+                Row(
+                  modifier = Modifier.fillMaxWidth(),
+                  horizontalArrangement = Arrangement.SpaceBetween,
+                  verticalAlignment = Alignment.CenterVertically,
+                ) {
+                  IconButton(
+                    onClick = {
+                      val prevYear = (displayedYearMonth.year - 1).coerceAtLeast(minDate.year)
+                      displayedYearMonth = displayedYearMonth.withYear(prevYear)
+                    },
+                    enabled = displayedYearMonth.year > minDate.year,
+                  ) {
+                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, contentDescription = "Previous year")
+                  }
+                  TextButton(onClick = { activeStep = MessDatePickerStep.YEAR }) {
+                    Text(
+                      text = displayedYearMonth.year.toString(),
+                      style = MaterialTheme.typography.titleMedium.merge(TabularNumberStyle),
+                      fontWeight = FontWeight.Bold,
+                    )
+                  }
+                  IconButton(
+                    onClick = {
+                      val nextYear = (displayedYearMonth.year + 1).coerceAtMost(maxDate.year)
+                      displayedYearMonth = displayedYearMonth.withYear(nextYear)
+                    },
+                    enabled = displayedYearMonth.year < maxDate.year,
+                  ) {
+                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "Next year")
+                  }
+                }
+
+                val months = Month.entries
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                  months.chunked(3).forEach { rowMonths ->
+                    Row(
+                      modifier = Modifier.fillMaxWidth(),
+                      horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                      rowMonths.forEach { month ->
+                        val ym = YearMonth.of(displayedYearMonth.year, month)
+                        val monthEnabled =
+                          !ym.atEndOfMonth().isBefore(minDate) && !ym.atDay(1).isAfter(maxDate)
+                        val isSelected =
+                          displayedYearMonth.year == draftDate.year && month == draftDate.month
+                        val fullMonthName = month.getDisplayName(TextStyle.FULL, Locale.US)
+                        Surface(
+                          onClick = {
+                            val updated =
+                              clampDate(
+                                LocalDate.of(
+                                  ym.year,
+                                  month,
+                                  minOf(draftDate.dayOfMonth, ym.lengthOfMonth()),
+                                )
+                              )
+                            draftDate = updated
+                            displayedYearMonth = YearMonth.from(updated)
+                            activeStep = MessDatePickerStep.CALENDAR
+                          },
+                          enabled = monthEnabled,
+                          shape = RoundedCornerShape(12.dp),
+                          color =
+                            if (isSelected) MaterialTheme.colorScheme.primary
+                            else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                          modifier =
+                            Modifier.weight(1f)
+                              .height(48.dp)
+                              .semantics { contentDescription = fullMonthName }
+                              .testTag("${tagPrefix}_picker_month_${month.value}"),
+                        ) {
+                          Box(contentAlignment = Alignment.Center) {
+                            Text(
+                              text = month.getDisplayName(TextStyle.SHORT, Locale.US),
+                              style = MaterialTheme.typography.titleSmall,
+                              fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                              color =
+                                when {
+                                  isSelected -> MaterialTheme.colorScheme.onPrimary
+                                  monthEnabled -> MaterialTheme.colorScheme.onSurface
+                                  else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
+                                },
+                            )
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+
+            MessDatePickerStep.CALENDAR -> {
+              Column(
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.fillMaxWidth(),
+              ) {
+                Row(
+                  modifier = Modifier.fillMaxWidth(),
+                  horizontalArrangement = Arrangement.SpaceBetween,
+                  verticalAlignment = Alignment.CenterVertically,
+                ) {
+                  IconButton(
+                    onClick = { displayedYearMonth = displayedYearMonth.minusMonths(1) },
+                    enabled = displayedYearMonth.isAfter(YearMonth.from(minDate)),
+                    modifier = Modifier.testTag("${tagPrefix}_picker_prev_month"),
+                  ) {
+                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, contentDescription = "Previous month")
+                  }
+                  TextButton(onClick = { activeStep = MessDatePickerStep.MONTH }) {
+                    Text(
+                      text =
+                        "${displayedYearMonth.month.getDisplayName(TextStyle.FULL, Locale.US)} ${displayedYearMonth.year}",
+                      style = MaterialTheme.typography.titleSmall,
+                      fontWeight = FontWeight.SemiBold,
+                    )
+                  }
+                  IconButton(
+                    onClick = { displayedYearMonth = displayedYearMonth.plusMonths(1) },
+                    enabled = displayedYearMonth.isBefore(YearMonth.from(maxDate)),
+                    modifier = Modifier.testTag("${tagPrefix}_picker_next_month"),
+                  ) {
+                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "Next month")
+                  }
+                }
+
+                // Weekday headers Sun .. Sat
+                Row(modifier = Modifier.fillMaxWidth()) {
+                  listOf("S", "M", "T", "W", "T", "F", "S").forEach { dow ->
+                    Text(
+                      text = dow,
+                      style = MaterialTheme.typography.labelSmall,
+                      color = MaterialTheme.colorScheme.onSurfaceVariant,
+                      textAlign = TextAlign.Center,
+                      modifier = Modifier.weight(1f),
+                    )
+                  }
+                }
+
+                val firstOfMonth = displayedYearMonth.atDay(1)
+                val leadingBlankCells = firstOfMonth.dayOfWeek.value % 7
+                val daysInMonth = displayedYearMonth.lengthOfMonth()
+                val totalCells = 42 // Fixed 6-week grid keeps height constant across months
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                  for (week in 0 until 6) {
+                    Row(modifier = Modifier.fillMaxWidth()) {
+                      for (col in 0 until 7) {
+                        val cellIndex = week * 7 + col
+                        val dayNum = cellIndex - leadingBlankCells + 1
+                        if (cellIndex >= totalCells || dayNum !in 1..daysInMonth) {
+                          Spacer(modifier = Modifier.weight(1f).height(36.dp))
+                        } else {
+                          val cellDate = displayedYearMonth.atDay(dayNum)
+                          val inBounds = !cellDate.isBefore(minDate) && !cellDate.isAfter(maxDate)
+                          val isSelected = cellDate == draftDate
+                          val isToday = cellDate.toEpochDay() == todayEpochDay
+                          val fullDesc = cellDate.format(DAY_ACCESSIBILITY_FORMAT)
+                          Box(
+                            contentAlignment = Alignment.Center,
+                            modifier =
+                              Modifier.weight(1f)
+                                .height(36.dp)
+                                .padding(1.dp)
+                                .clip(CircleShape)
+                                .background(
+                                  when {
+                                    isSelected -> MaterialTheme.colorScheme.primary
+                                    else -> androidx.compose.ui.graphics.Color.Transparent
+                                  }
+                                )
+                                .then(
+                                  if (!isSelected && isToday) {
+                                    Modifier.border(
+                                      width = 1.dp,
+                                      color = MaterialTheme.colorScheme.primary,
+                                      shape = CircleShape,
+                                    )
+                                  } else {
+                                    Modifier
+                                  }
+                                )
+                                .clickable(enabled = inBounds) {
+                                  draftDate = cellDate
+                                  displayedYearMonth = YearMonth.from(cellDate)
+                                }
+                                .semantics { contentDescription = fullDesc }
+                                .testTag("${tagPrefix}_picker_day_$cellDate"),
+                          ) {
+                            Text(
+                              text = dayNum.toString(),
+                              style = MaterialTheme.typography.bodySmall.merge(TabularNumberStyle),
+                              fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                              color =
+                                when {
+                                  isSelected -> MaterialTheme.colorScheme.onPrimary
+                                  inBounds -> MaterialTheme.colorScheme.onSurface
+                                  else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
+                                },
+                            )
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.End,
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          TextButton(
+            onClick = onDismiss,
+            modifier = Modifier.testTag("${tagPrefix}_cancel_date_button"),
+          ) {
+            Text("Cancel")
+          }
+          Spacer(modifier = Modifier.width(8.dp))
+          Button(
+            onClick = { onConfirmDate(draftDate.toEpochDay()) },
+            modifier = Modifier.testTag("${tagPrefix}_confirm_date_button"),
+          ) {
+            Text(resolvedConfirmLabel)
+          }
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun PickerStepTab(
+  label: String,
+  selected: Boolean,
+  testTag: String,
+  onClick: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  Surface(
+    onClick = onClick,
+    shape = RoundedCornerShape(10.dp),
+    color =
+      if (selected) MaterialTheme.colorScheme.primaryContainer
+      else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+    modifier = modifier.height(38.dp).testTag(testTag),
+  ) {
+    Box(contentAlignment = Alignment.Center) {
+      Text(
+        text = label,
+        style = MaterialTheme.typography.labelLarge.merge(TabularNumberStyle),
+        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+        color =
+          if (selected) MaterialTheme.colorScheme.onPrimaryContainer
+          else MaterialTheme.colorScheme.onSurfaceVariant,
+        maxLines = 1,
+      )
+    }
+  }
+}
+
 @Composable
 fun CycleDatePickerSection(
   selectedEpochDay: Long,
@@ -58,16 +610,20 @@ fun CycleDatePickerSection(
   onDateSelected: (Long) -> Unit,
   tagPrefix: String = "tx",
   todayEpochDay: Long = LocalDate.now().toEpochDay(),
+  title: String = "Expense Date",
 ) {
   val today = todayEpochDay
   val yesterday = today - 1L
 
-  var showDatePicker by remember { mutableStateOf(false) }
+  var pickerStep by remember { mutableStateOf<MessDatePickerStep?>(null) }
 
-  val dateFormatter = remember { DateTimeFormatter.ofPattern("EEE, MMM d, yyyy", Locale.US) }
-  val shortFormatter = remember { DateTimeFormatter.ofPattern("MMM d", Locale.US) }
-  val formattedSelected =
-    remember(selectedEpochDay) { LocalDate.ofEpochDay(selectedEpochDay).format(dateFormatter) }
+  val selectedDate =
+    remember(selectedEpochDay) {
+      LocalDate.ofEpochDay(
+        selectedEpochDay.coerceIn(MessInputValidator.MIN_EPOCH_DAY, MessInputValidator.MAX_EPOCH_DAY)
+      )
+    }
+  val formattedSelected = remember(selectedDate) { selectedDate.format(FULL_DATE_DISPLAY_FORMAT) }
 
   Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
     Row(
@@ -75,10 +631,10 @@ fun CycleDatePickerSection(
       horizontalArrangement = Arrangement.SpaceBetween,
       verticalAlignment = Alignment.CenterVertically,
     ) {
-      Text("Expense Date", style = MaterialTheme.typography.labelLarge)
+      Text(title, style = MaterialTheme.typography.labelLarge)
       if (activeCycle != null && activeCycle.endDateEpochDay >= activeCycle.startDateEpochDay) {
-        val startStr = LocalDate.ofEpochDay(activeCycle.startDateEpochDay).format(shortFormatter)
-        val endStr = LocalDate.ofEpochDay(activeCycle.endDateEpochDay).format(shortFormatter)
+        val startStr = LocalDate.ofEpochDay(activeCycle.startDateEpochDay).format(SHORT_CYCLE_FORMAT)
+        val endStr = LocalDate.ofEpochDay(activeCycle.endDateEpochDay).format(SHORT_CYCLE_FORMAT)
         Text(
           text = "Cycle: $startStr – $endStr",
           style = MaterialTheme.typography.labelSmall,
@@ -105,7 +661,7 @@ fun CycleDatePickerSection(
         modifier = Modifier.height(48.dp).testTag("${tagPrefix}_date_yesterday"),
       )
       OutlinedButton(
-        onClick = { showDatePicker = true },
+        onClick = { pickerStep = MessDatePickerStep.CALENDAR },
         modifier = Modifier.weight(1f).height(48.dp).testTag("${tagPrefix}_pick_date_button"),
         shape = RoundedCornerShape(12.dp),
       ) {
@@ -118,40 +674,25 @@ fun CycleDatePickerSection(
         )
       }
     }
+
+    ThreePartDateHeader(
+      date = selectedDate,
+      tagPrefix = tagPrefix,
+      onOpenStep = { step -> pickerStep = step },
+    )
   }
 
-  if (showDatePicker) {
-    val initialMillis = selectedEpochDay * MILLIS_PER_DAY
-    val datePickerState =
-      rememberDatePickerState(
-        initialSelectedDateMillis = initialMillis,
-        initialDisplayedMonthMillis = initialMillis,
-      )
-
-    DatePickerDialog(
-      onDismissRequest = { showDatePicker = false },
-      confirmButton = {
-        TextButton(
-          onClick = {
-            datePickerState.selectedDateMillis?.let { millis ->
-              val pickedDay = Math.floorDiv(millis, MILLIS_PER_DAY)
-              onDateSelected(pickedDay)
-            }
-            showDatePicker = false
-          },
-          enabled = datePickerState.selectedDateMillis != null,
-          modifier = Modifier.testTag("${tagPrefix}_confirm_date_button"),
-        ) {
-          Text(stringResource(R.string.confirm_date))
-        }
+  pickerStep?.let { step ->
+    MessDatePickerDialog(
+      selectedEpochDay = selectedEpochDay,
+      initialStep = step,
+      tagPrefix = tagPrefix,
+      todayEpochDay = todayEpochDay,
+      onDismiss = { pickerStep = null },
+      onConfirmDate = { pickedDay ->
+        onDateSelected(pickedDay)
+        pickerStep = null
       },
-      dismissButton = {
-        TextButton(onClick = { showDatePicker = false }) {
-          Text("Cancel")
-        }
-      },
-    ) {
-      DatePicker(state = datePickerState)
-    }
+    )
   }
 }

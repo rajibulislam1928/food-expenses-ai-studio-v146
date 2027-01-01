@@ -1069,6 +1069,69 @@ class MessRepositoryRuleTest : FirestoreEmulatorTestBase() {
     assertEquals(500.0, restoredTxs.single().amount, 0.001)
   }
 
+  @Test
+  fun createCycle_customStartEnd_persistsExactDates_keepsExistingCyclesUnchanged_andBlocksOverlap() = runBlocking {
+    val suffix = UUID.randomUUID().toString().take(8)
+    val mgrUid = signInTestUser("cycle_custom_$suffix@test.com")
+    val repo = MessRepository(firestore, auth)
+    val groupId = withTimeout(DEFAULT_TIMEOUT_MS) {
+      repo.createMessGroup(
+        name = "Cycle Group $suffix",
+        currencySymbol = "৳",
+        cycleMode = CycleMode.MONTHLY,
+        creatorMemberName = "Manager",
+      ).getOrThrow()
+    }
+    val groupRef = firestore.collection("messGroups").document(groupId)
+    val group = groupRef.get(Source.SERVER).await().toObject(MessGroup::class.java)!!
+    val firstCycleId = group.activeCycleId
+    val firstCycleBefore = groupRef.collection("cycles").document(firstCycleId).get(Source.SERVER).await().toObject(MessCycle::class.java)!!
+
+    // Overlapping or inverted cycle dates must fail
+    val invalidEndBeforeStart = repo.createCycle(
+      group = group,
+      cycleMode = CycleMode.MONTHLY,
+      referenceDate = LocalDate.ofEpochDay(firstCycleBefore.endDateEpochDay + 5L),
+      startDateEpochDay = firstCycleBefore.endDateEpochDay + 5L,
+      endDateEpochDay = firstCycleBefore.endDateEpochDay + 2L,
+    )
+    assertTrue("Start > End must fail", invalidEndBeforeStart.isFailure)
+
+    val overlappingResult = repo.createCycle(
+      group = group,
+      cycleMode = CycleMode.MONTHLY,
+      referenceDate = LocalDate.ofEpochDay(firstCycleBefore.endDateEpochDay),
+      startDateEpochDay = firstCycleBefore.endDateEpochDay,
+      endDateEpochDay = firstCycleBefore.endDateEpochDay + 14L,
+    )
+    assertTrue("Overlapping existing cycle must fail", overlappingResult.isFailure)
+
+    // Non-overlapping custom Start/End cycle succeeds and leaves first cycle's dates unchanged
+    val customStart = firstCycleBefore.endDateEpochDay + 3L
+    val customEnd = customStart + 11L
+    val newCycleId = withTimeout(DEFAULT_TIMEOUT_MS) {
+      repo.createCycle(
+        group = group,
+        cycleMode = CycleMode.MONTHLY,
+        referenceDate = LocalDate.ofEpochDay(customStart),
+        closePreviousCycleId = firstCycleId,
+        startDateEpochDay = customStart,
+        endDateEpochDay = customEnd,
+      ).getOrThrow()
+    }
+
+    val persistedNew = groupRef.collection("cycles").document(newCycleId).get(Source.SERVER).await().toObject(MessCycle::class.java)!!
+    assertEquals(customStart, persistedNew.startDateEpochDay)
+    assertEquals(customEnd, persistedNew.endDateEpochDay)
+    assertEquals(CycleStatus.ACTIVE.name, persistedNew.status)
+    assertTrue(persistedNew.label.contains("–"))
+
+    val firstCycleAfter = groupRef.collection("cycles").document(firstCycleId).get(Source.SERVER).await().toObject(MessCycle::class.java)!!
+    assertEquals(firstCycleBefore.startDateEpochDay, firstCycleAfter.startDateEpochDay)
+    assertEquals(firstCycleBefore.endDateEpochDay, firstCycleAfter.endDateEpochDay)
+    assertEquals(CycleStatus.CLOSED.name, firstCycleAfter.status)
+  }
+
   private companion object {
     const val DEFAULT_TIMEOUT_MS = 6000L
     const val FLOW_TIMEOUT_MS = 4000L

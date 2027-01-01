@@ -176,6 +176,8 @@ interface MessRepositoryApi {
     referenceDate: LocalDate,
     closePreviousCycleId: String? = null,
     carryForwardBalances: Map<String, Double> = emptyMap(),
+    startDateEpochDay: Long? = null,
+    endDateEpochDay: Long? = null,
   ): Result<String>
 
   suspend fun updateGroupSettings(

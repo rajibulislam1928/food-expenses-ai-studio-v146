@@ -300,6 +300,22 @@ fun classifyPasswordResetErrorCode(error: Throwable): String {
           is FirebaseAuthInvalidUserException -> return PasswordResetErrorCodes.USER_NOT_FOUND
           is FirebaseAuthInvalidCredentialsException -> return PasswordResetErrorCodes.INVALID_EMAIL
         }
+        val msg = current.message.orEmpty()
+        when {
+          msg.contains("API_KEY_ANDROID_APP_BLOCKED", ignoreCase = true) ||
+            msg.contains("Requests from this Android client application", ignoreCase = true) ||
+            msg.contains("APP_NOT_AUTHORIZED", ignoreCase = true) ||
+            msg.contains("not authorized", ignoreCase = true) ->
+            return PasswordResetErrorCodes.APP_NOT_AUTHORIZED
+          msg.contains("INVALID_API_KEY", ignoreCase = true) ||
+            msg.contains("API key not valid", ignoreCase = true) ->
+            return PasswordResetErrorCodes.INVALID_API_KEY
+          msg.contains("OPERATION_NOT_ALLOWED", ignoreCase = true) ->
+            return PasswordResetErrorCodes.OPERATION_NOT_ALLOWED
+          msg.contains("RESET_PASSWORD_EXCEED_LIMIT", ignoreCase = true) ||
+            msg.contains("TOO_MANY_REQUESTS", ignoreCase = true) ->
+            return PasswordResetErrorCodes.TOO_MANY_REQUESTS
+        }
       }
     }
     current = current.cause

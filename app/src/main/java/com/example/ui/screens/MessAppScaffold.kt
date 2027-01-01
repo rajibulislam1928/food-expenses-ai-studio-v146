@@ -44,9 +44,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.DatePicker
-import androidx.compose.material3.DatePickerDialog
-import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.HorizontalDivider
@@ -820,7 +817,15 @@ private fun MessDashboardContent(
                 onRemoveMember = viewModel::removeMember,
                 onPermanentlyDeleteMember = viewModel::permanentlyDeleteMember,
                 onSwitchCycle = viewModel::switchCycle,
-                onStartNewCycle = viewModel::startNewCycle,
+                onStartNewCycle = { mode, startDay, endDay, closeCurrent, rollover ->
+                  viewModel.startNewCycle(
+                    cycleMode = mode,
+                    closeCurrentCycle = closeCurrent,
+                    rolloverPositiveBalances = rollover,
+                    startDateEpochDay = startDay,
+                    endDateEpochDay = endDay,
+                  )
+                },
                 onExportXlsx = { viewModel.openDownloadSheet(ReportFormat.XLSX) },
                 onImportXlsx = {
                   importLauncher.launch(
@@ -1107,18 +1112,18 @@ private fun GroupSettingsDialog(
   )
 
   if (showWeekStartDatePicker) {
-    val pickerState = rememberDatePickerState(
-      initialSelectedDateMillis = (if (customWeekStartEpochDay >= 0L) customWeekStartEpochDay else LocalDate.now().toEpochDay()) * 86_400_000L,
-    )
-    DatePickerDialog(
-      onDismissRequest = { showWeekStartDatePicker = false },
-      confirmButton = {
-        TextButton(onClick = {
-          pickerState.selectedDateMillis?.let { customWeekStartEpochDay = Math.floorDiv(it, 86_400_000L) }
-          showWeekStartDatePicker = false
-        }) { Text("Set start date") }
+    MessDatePickerDialog(
+      selectedEpochDay =
+        if (customWeekStartEpochDay >= 0L) customWeekStartEpochDay
+        else LocalDate.now().toEpochDay(),
+      initialStep = MessDatePickerStep.CALENDAR,
+      tagPrefix = "week_start",
+      confirmButtonLabel = "Set start date",
+      onDismiss = { showWeekStartDatePicker = false },
+      onConfirmDate = { pickedDay ->
+        customWeekStartEpochDay = pickedDay
+        showWeekStartDatePicker = false
       },
-      dismissButton = { TextButton(onClick = { showWeekStartDatePicker = false }) { Text("Cancel") } },
-    ) { DatePicker(state = pickerState) }
+    )
   }
 }

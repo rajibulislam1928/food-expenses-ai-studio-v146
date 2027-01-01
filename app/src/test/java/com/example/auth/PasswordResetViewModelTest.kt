@@ -77,6 +77,8 @@ class PasswordResetViewModelTest {
 
       val state = vm.resetUiState.value
       assertFalse(state.isSending)
+      assertTrue(state.isResetSent)
+      assertNull(state.errorCode)
       assertEquals(AuthViewModel.GENERIC_RESET_SENT_MESSAGE, state.statusMessage)
       assertNull(state.errorMessage)
       assertEquals(60, state.cooldownRemainingSeconds)
@@ -274,6 +276,8 @@ class PasswordResetViewModelTest {
 
         val state = vm.resetUiState.value
         assertEquals(expectedCode, state.lastDebugResultCode)
+        assertEquals(expectedCode, state.errorCode)
+        assertFalse(state.isResetSent)
         assertNull(state.statusMessage)
         assertTrue(
           "Expected '$expectedSnippet' in '${state.errorMessage}'",
@@ -285,5 +289,112 @@ class PasswordResetViewModelTest {
         )
         vm.stopCooldownTimer()
       }
+    }
+
+  @Test
+  fun `failure then email change clears errorCode errorMessage and isResetSent`() =
+    runTest(testDispatcher) {
+      val repo =
+        object : AuthActionRepository {
+          override suspend fun sendPasswordResetEmail(email: String) {
+            throw FirebaseNetworkException("Offline")
+          }
+        }
+      val vm = AuthViewModel(authRepository = repo)
+
+      vm.requestPasswordReset("first@example.com")
+      runCurrent()
+      assertEquals(PasswordResetErrorCodes.NETWORK_REQUEST_FAILED, vm.resetUiState.value.errorCode)
+      assertFalse(vm.resetUiState.value.isResetSent)
+
+      vm.onEmailChanged()
+      val cleared = vm.resetUiState.value
+      assertNull(cleared.errorCode)
+      assertNull(cleared.errorMessage)
+      assertNull(cleared.statusMessage)
+      assertNull(cleared.lastDebugResultCode)
+      assertFalse(cleared.isResetSent)
+    }
+
+  @Test
+  fun `failure then successful retry clears old errorCode and marks reset sent`() =
+    runTest(testDispatcher) {
+      var shouldFail = true
+      val gate = CompletableDeferred<Unit>()
+      val repo =
+        object : AuthActionRepository {
+          override suspend fun sendPasswordResetEmail(email: String) {
+            if (shouldFail) throw FirebaseNetworkException("Temporary offline")
+            gate.await()
+          }
+        }
+      val vm = AuthViewModel(authRepository = repo)
+
+      vm.requestPasswordReset("retry@example.com")
+      runCurrent()
+      assertEquals(PasswordResetErrorCodes.NETWORK_REQUEST_FAILED, vm.resetUiState.value.errorCode)
+      assertFalse(vm.resetUiState.value.isResetSent)
+
+      // Start retry: previous errorCode/errorMessage/isResetSent must clear immediately before completion.
+      shouldFail = false
+      vm.requestPasswordReset("retry@example.com")
+      val inFlight = vm.resetUiState.value
+      assertTrue(inFlight.isSending)
+      assertNull(inFlight.errorCode)
+      assertNull(inFlight.errorMessage)
+      assertFalse(inFlight.isResetSent)
+
+      gate.complete(Unit)
+      runCurrent()
+      val finished = vm.resetUiState.value
+      assertFalse(finished.isSending)
+      assertTrue(finished.isResetSent)
+      assertNull(finished.errorCode)
+      assertNull(finished.errorMessage)
+      assertEquals(PasswordResetErrorCodes.SENT, finished.lastDebugResultCode)
+      vm.stopCooldownTimer()
+    }
+
+  @Test
+  fun `late previous reset job cannot overwrite newer request state or re-show stale error`() =
+    runTest(testDispatcher) {
+      val firstGate = CompletableDeferred<Unit>()
+      val secondGate = CompletableDeferred<Unit>()
+      val repo =
+        object : AuthActionRepository {
+          override suspend fun sendPasswordResetEmail(email: String) {
+            if (email == "old@example.com") {
+              try {
+                firstGate.await()
+              } finally {
+                // Even if an underlying non-cancellable callback completes/throws late, state must ignore it.
+              }
+            } else {
+              secondGate.await()
+            }
+          }
+        }
+      val vm = AuthViewModel(authRepository = repo)
+
+      vm.requestPasswordReset("old@example.com")
+      runCurrent()
+      assertTrue(vm.resetUiState.value.isSending)
+
+      // User changes email / starts new attempt before old job returns.
+      vm.requestPasswordReset("new@example.com")
+      runCurrent()
+      firstGate.completeExceptionally(FirebaseNetworkException("Late failure"))
+      runCurrent()
+
+      // Still waiting on second request — late failure from old job must not overwrite state.
+      assertTrue(vm.resetUiState.value.isSending)
+      assertNull(vm.resetUiState.value.errorCode)
+      assertNull(vm.resetUiState.value.errorMessage)
+
+      secondGate.complete(Unit)
+      runCurrent()
+      assertTrue(vm.resetUiState.value.isResetSent)
+      assertNull(vm.resetUiState.value.errorCode)
+      vm.stopCooldownTimer()
     }
 }

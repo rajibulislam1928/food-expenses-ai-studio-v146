@@ -154,9 +154,11 @@ fun AuthScreen(
         }
     }
   val resetUiState by resolvedAuthViewModel.resetUiState.collectAsStateWithLifecycle()
-  if (authViewModel == null && !useViewModelStore) {
-    DisposableEffect(resolvedAuthViewModel) {
-      onDispose { resolvedAuthViewModel.stopCooldownTimer() }
+  DisposableEffect(resolvedAuthViewModel) {
+    resolvedAuthViewModel.clearResetState()
+    onDispose {
+      resolvedAuthViewModel.clearResetState()
+      resolvedAuthViewModel.stopCooldownTimer()
     }
   }
   var isLoading by remember { mutableStateOf(false) }
@@ -339,7 +341,7 @@ fun AuthScreen(
               isGoogleLoading = true
               errorMessage = null
               statusMessage = null
-              resolvedAuthViewModel.clearResetMessages()
+              resolvedAuthViewModel.clearResetState()
               scope.launch {
                 try {
                   val activityContext = context.findActivity() ?: context
@@ -416,10 +418,14 @@ fun AuthScreen(
 
           OutlinedTextField(
             value = email,
-            onValueChange = {
-              email = MessInputValidator.normalizeEmailInput(it)
-              errorMessage = null
-              resolvedAuthViewModel.clearResetMessages()
+            onValueChange = { raw ->
+              val normalized = MessInputValidator.normalizeEmailInput(raw)
+              if (normalized != email) {
+                email = normalized
+                errorMessage = null
+                statusMessage = null
+                resolvedAuthViewModel.onEmailChanged()
+              }
             },
             modifier = Modifier.fillMaxWidth().testTag("email_field"),
             label = { Text("Email") },
@@ -496,7 +502,9 @@ fun AuthScreen(
           }
 
           val displayedError = resetUiState.errorMessage ?: errorMessage
-          val displayedStatus = resetUiState.statusMessage ?: statusMessage
+          val displayedStatus =
+            if (resetUiState.isResetSent) resetUiState.statusMessage ?: statusMessage
+            else statusMessage
 
           displayedError?.let {
             Surface(
@@ -544,7 +552,7 @@ fun AuthScreen(
                   isLoading = true
                   errorMessage = null
                   statusMessage = null
-                  resolvedAuthViewModel.clearResetMessages()
+                  resolvedAuthViewModel.clearResetState()
                   scope.launch {
                     try {
                       if (isCreatingAccount) {
@@ -701,7 +709,7 @@ fun AuthScreen(
                 passwordVisible = false
                 errorMessage = null
                 statusMessage = null
-                resolvedAuthViewModel.clearResetMessages()
+                resolvedAuthViewModel.clearResetState()
               },
               enabled = !busy,
               modifier = Modifier.testTag("auth_mode_toggle"),

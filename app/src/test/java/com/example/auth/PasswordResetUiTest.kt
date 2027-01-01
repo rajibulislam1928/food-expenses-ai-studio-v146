@@ -200,4 +200,59 @@ class PasswordResetUiTest {
       ShadowLog.getLogsForTag("AuthPasswordReset").any { it.msg.contains("code=too-many-requests") },
     )
   }
+
+  @Test
+  fun forgotPassword_failureThenEmailChangeAndScreenReentry_clearsErrorState() {
+    var shouldFail = true
+    var showAuth by androidx.compose.runtime.mutableStateOf(true)
+    val throttle = LoginThrottlePreferences(context, clock = { 40_000_000L })
+    val sharedVm =
+      AuthViewModel(
+        authRepository =
+          object : AuthActionRepository {
+            override suspend fun sendPasswordResetEmail(email: String) {
+              if (shouldFail) throw FirebaseNetworkException("Offline")
+            }
+          },
+        throttlePreferences = throttle,
+      )
+
+    composeRule.setContent {
+      MessExpenseTheme {
+        if (showAuth) {
+          AuthScreen(
+            onAuthSuccess = {},
+            loginThrottlePreferences = throttle,
+            authViewModel = sharedVm,
+          )
+        }
+      }
+    }
+
+    composeRule.onNodeWithTag("email_field").performScrollTo().performTextReplacement("first@example.com")
+    composeRule.onNodeWithTag("forgot_password_button").performScrollTo().performClick()
+    composeRule.waitUntil(3_000L) {
+      composeRule.onAllNodesWithTag("auth_error_banner").fetchSemanticsNodes().isNotEmpty()
+    }
+
+    // Typing a new email clears previous error banner & ViewModel errorCode
+    composeRule.onNodeWithTag("email_field").performScrollTo().performTextReplacement("second@example.com")
+    composeRule.waitForIdle()
+    assertTrue(composeRule.onAllNodesWithTag("auth_error_banner").fetchSemanticsNodes().isEmpty())
+
+    // Retry and succeed -> old errorCode cleared, sent banner shown
+    shouldFail = false
+    composeRule.onNodeWithTag("forgot_password_button").performScrollTo().performClick()
+    composeRule.waitUntil(3_000L) {
+      composeRule.onAllNodesWithTag("auth_status_banner").fetchSemanticsNodes().isNotEmpty()
+    }
+
+    // Leaving and returning to AuthScreen clears reset sent/error state on shared ViewModel
+    showAuth = false
+    composeRule.waitForIdle()
+    showAuth = true
+    composeRule.waitForIdle()
+    assertTrue(composeRule.onAllNodesWithTag("auth_status_banner").fetchSemanticsNodes().isEmpty())
+    assertTrue(composeRule.onAllNodesWithTag("auth_error_banner").fetchSemanticsNodes().isEmpty())
+  }
 }

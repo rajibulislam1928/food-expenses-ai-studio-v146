@@ -24,6 +24,7 @@ import com.example.data.model.MessTransaction
 import com.example.data.model.TransactionType
 import com.example.data.model.UserProfile
 import com.example.domain.BulkBazaarItem
+import com.example.domain.CycleDatePolicy
 import com.example.domain.MessCalculator
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
@@ -2088,6 +2089,8 @@ class MessRepository(
     referenceDate: LocalDate,
     closePreviousCycleId: String?,
     carryForwardBalances: Map<String, Double>,
+    startDateEpochDay: Long?,
+    endDateEpochDay: Long?,
   ): Result<String> = runCatching {
     val uid = requireUserId()
     val safeGroupId = MessInputValidator.requireValidId(group.id, "group")
@@ -2095,7 +2098,24 @@ class MessRepository(
     val groupRef = db.collection("messGroups").document(safeGroupId)
     val cycleRef = groupRef.collection("cycles").document()
     val (label, startDay, endDay) =
-      defaultCycleBounds(cycleMode, referenceDate, group.weekStartDay, group.customWeekStartEpochDay)
+      if (startDateEpochDay != null && endDateEpochDay != null) {
+        val existingCycles =
+          runCatching {
+            groupRef.collection("cycles").get().await().toObjects(MessCycle::class.java)
+          }.getOrElse { emptyList() }
+        val validationError =
+          CycleDatePolicy.validateRange(startDateEpochDay, endDateEpochDay, existingCycles)
+        if (validationError != null) {
+          throw IllegalArgumentException(validationError)
+        }
+        Triple(
+          CycleDatePolicy.formatRange(startDateEpochDay, endDateEpochDay),
+          startDateEpochDay,
+          endDateEpochDay,
+        )
+      } else {
+        defaultCycleBounds(cycleMode, referenceDate, group.weekStartDay, group.customWeekStartEpochDay)
+      }
 
     val batch = db.batch()
     if (safeCloseCycleId != null) {

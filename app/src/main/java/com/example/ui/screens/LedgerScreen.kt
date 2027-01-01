@@ -20,7 +20,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AddCircleOutline
 import androidx.compose.material.icons.filled.Close
@@ -71,9 +73,11 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.model.CycleMode
 import com.example.data.model.CycleStatus
+import com.example.data.model.MessCycle
 import com.example.data.model.MessMember
 import com.example.data.model.MessTransaction
 import com.example.data.model.TransactionType
+import com.example.domain.CycleDatePolicy
 import com.example.domain.MemberContributionSummary
 import com.example.domain.MemberStanding
 import com.example.domain.MessCalculator
@@ -104,12 +108,13 @@ fun LedgerScreen(
   onRemoveMember: (MessMember) -> Unit,
   onPermanentlyDeleteMember: (MessMember) -> Unit,
   onSwitchCycle: (String) -> Unit,
-  onStartNewCycle: (CycleMode, closeCurrent: Boolean, rollover: Boolean) -> Unit,
+  onStartNewCycle: (CycleMode, startDateEpochDay: Long, endDateEpochDay: Long, closeCurrent: Boolean, rollover: Boolean) -> Unit,
   onExportXlsx: () -> Unit,
   onImportXlsx: () -> Unit,
   onSendReminder: (MemberStanding) -> Unit,
   onCopiedCode: (String) -> Unit,
   onRegenerateInviteCode: () -> Unit = {},
+  todayEpochDay: Long = LocalDate.now().toEpochDay(),
 ) {
   val context = LocalContext.current
   val currency = data.activeGroup.currencySymbol
@@ -166,13 +171,22 @@ fun LedgerScreen(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
           ) {
-            Column {
+            Column(modifier = Modifier.weight(1f)) {
               Text("Billing Cycles", style = MaterialTheme.typography.titleMedium)
               Text(
                 text = "Active: ${data.activeCycle?.label ?: "None"}",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
               )
+              val active = data.activeCycle
+              if (active != null && active.endDateEpochDay >= active.startDateEpochDay) {
+                Text(
+                  text = CycleDatePolicy.formatRange(active.startDateEpochDay, active.endDateEpochDay),
+                  style = MaterialTheme.typography.labelSmall,
+                  color = MaterialTheme.colorScheme.primary,
+                  modifier = Modifier.testTag("active_cycle_date_range"),
+                )
+              }
             }
             if (canEdit) {
               OutlinedButton(
@@ -190,10 +204,23 @@ fun LedgerScreen(
             items(data.cycles, key = { it.id }) { cycle ->
               val isSelected = cycle.id == data.activeCycle?.id
               val badge = if (cycle.status == CycleStatus.CLOSED.name) " (Closed)" else ""
+              val rangeLabel =
+                if (cycle.endDateEpochDay >= cycle.startDateEpochDay) {
+                  CycleDatePolicy.formatRange(cycle.startDateEpochDay, cycle.endDateEpochDay)
+                } else {
+                  ""
+                }
+              val chipText =
+                if (rangeLabel.isNotBlank() && !cycle.label.contains(rangeLabel)) {
+                  "${cycle.label} ($rangeLabel)$badge"
+                } else {
+                  "${cycle.label}$badge"
+                }
               LiquidGlassToggleChip(
                 selected = isSelected,
                 onClick = { onSwitchCycle(cycle.id) },
-                label = { Text("${cycle.label}$badge") },
+                label = { Text(chipText) },
+                modifier = Modifier.testTag("cycle_chip_${cycle.id}"),
               )
             }
           }
@@ -641,10 +668,13 @@ fun LedgerScreen(
       defaultMode =
         CycleMode.entries.firstOrNull { it.name == data.activeGroup.cycleMode }
           ?: CycleMode.MONTHLY,
+      existingCycles = data.cycles,
+      activeCycle = data.activeCycle,
       hasActiveCycle = data.activeCycle != null,
+      todayEpochDay = todayEpochDay,
       onDismiss = { showNewCycleDialog = false },
-      onConfirm = { mode, closePrev, rollover ->
-        onStartNewCycle(mode, closePrev, rollover)
+      onConfirm = { mode, startDay, endDay, closePrev, rollover ->
+        onStartNewCycle(mode, startDay, endDay, closePrev, rollover)
         showNewCycleDialog = false
       },
     )
@@ -1059,28 +1089,121 @@ private fun AddMemberDialog(
 @Composable
 private fun StartNewCycleDialog(
   defaultMode: CycleMode,
+  existingCycles: List<MessCycle>,
+  activeCycle: MessCycle?,
   hasActiveCycle: Boolean,
+  todayEpochDay: Long,
   onDismiss: () -> Unit,
-  onConfirm: (CycleMode, closeCurrent: Boolean, rollover: Boolean) -> Unit,
+  onConfirm: (CycleMode, startDateEpochDay: Long, endDateEpochDay: Long, closeCurrent: Boolean, rollover: Boolean) -> Unit,
 ) {
   var mode by remember { mutableStateOf(defaultMode) }
+  var draft by
+    remember(defaultMode, existingCycles, activeCycle, todayEpochDay) {
+      mutableStateOf(
+        CycleDatePolicy.initialDraft(
+          mode = defaultMode,
+          existingCycles = existingCycles,
+          activeCycle = activeCycle,
+          todayEpochDay = todayEpochDay,
+        )
+      )
+    }
+  var validationError by remember { mutableStateOf<String?>(null) }
   var closeCurrent by remember { mutableStateOf(hasActiveCycle) }
   var rollover by remember { mutableStateOf(true) }
+  var editingStartDate by remember { mutableStateOf<Boolean?>(null) }
+
+  val dateFormat = remember { DateTimeFormatter.ofPattern("EEE, MMM d, yyyy", Locale.US) }
+
+  editingStartDate?.let { isStart ->
+    MessDatePickerDialog(
+      selectedEpochDay = if (isStart) draft.startEpochDay else draft.endEpochDay,
+      initialStep = MessDatePickerStep.CALENDAR,
+      tagPrefix = if (isStart) "new_cycle_start" else "new_cycle_end",
+      todayEpochDay = todayEpochDay,
+      onDismiss = { editingStartDate = null },
+      onConfirmDate = { pickedDay ->
+        draft =
+          if (isStart) {
+            CycleDatePolicy.withUpdatedStart(draft, pickedDay, mode)
+          } else {
+            CycleDatePolicy.withManualEnd(draft, pickedDay)
+          }
+        // Clear previous validation error on the next date change.
+        validationError = null
+        editingStartDate = null
+      },
+    )
+  }
 
   AlertDialog(
     onDismissRequest = onDismiss,
     title = { Text("Start New Billing Cycle") },
     text = {
-      Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+      Column(
+        modifier = Modifier.verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+      ) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
           CycleMode.entries.forEach { m ->
             LiquidGlassToggleChip(
               selected = mode == m,
-              onClick = { mode = m },
+              onClick = {
+                mode = m
+                draft = CycleDatePolicy.withCycleMode(draft, m)
+                validationError = null
+              },
               label = { Text(m.label) },
+              modifier = Modifier.testTag("new_cycle_mode_${m.name.lowercase()}"),
             )
           }
         }
+
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+          Text("Start Date", style = MaterialTheme.typography.labelLarge)
+          OutlinedButton(
+            onClick = { editingStartDate = true },
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier.fillMaxWidth().height(48.dp).testTag("new_cycle_start_date_button"),
+          ) {
+            Text(
+              text = LocalDate.ofEpochDay(draft.startEpochDay).format(dateFormat),
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+            )
+          }
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+          Text("End Date", style = MaterialTheme.typography.labelLarge)
+          OutlinedButton(
+            onClick = { editingStartDate = false },
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier.fillMaxWidth().height(48.dp).testTag("new_cycle_end_date_button"),
+          ) {
+            Text(
+              text = LocalDate.ofEpochDay(draft.endEpochDay).format(dateFormat),
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+            )
+          }
+        }
+
+        if (validationError != null) {
+          Surface(
+            color = MaterialTheme.colorScheme.errorContainer,
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier.fillMaxWidth().testTag("new_cycle_error_banner"),
+          ) {
+            Text(
+              text = validationError.orEmpty(),
+              color = MaterialTheme.colorScheme.onErrorContainer,
+              style = MaterialTheme.typography.bodySmall,
+              modifier = Modifier.padding(12.dp),
+            )
+          }
+        }
+
         if (hasActiveCycle) {
           Row(verticalAlignment = Alignment.CenterVertically) {
             Checkbox(checked = closeCurrent, onCheckedChange = { closeCurrent = it })
@@ -1095,7 +1218,14 @@ private fun StartNewCycleDialog(
     },
     confirmButton = {
       Button(
-        onClick = { onConfirm(mode, closeCurrent, rollover) },
+        onClick = {
+          val error = CycleDatePolicy.validateRange(draft.startEpochDay, draft.endEpochDay, existingCycles)
+          if (error != null) {
+            validationError = error
+          } else {
+            onConfirm(mode, draft.startEpochDay, draft.endEpochDay, closeCurrent, rollover)
+          }
+        },
         modifier = Modifier.testTag("confirm_new_cycle_button"),
       ) {
         Text("Start Cycle")

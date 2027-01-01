@@ -211,7 +211,7 @@ class GuestMealDisplayTest {
           onRemoveMember = {},
           onPermanentlyDeleteMember = {},
           onSwitchCycle = {},
-          onStartNewCycle = { _, _, _ -> },
+          onStartNewCycle = { _, _, _, _, _ -> },
           onExportXlsx = {},
           onImportXlsx = {},
           onSendReminder = {},

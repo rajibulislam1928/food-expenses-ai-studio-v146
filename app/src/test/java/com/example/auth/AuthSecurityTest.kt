@@ -266,7 +266,7 @@ class AuthSecurityTest {
     override suspend fun unlockCycle(groupId: String, cycleId: String): Result<Unit> = Result.success(Unit)
     override suspend fun resetGroupData(groupId: String): Result<Unit> = Result.success(Unit)
     override suspend fun switchActiveCycle(groupId: String, cycleId: String): Result<Unit> = Result.success(Unit)
-    override suspend fun createCycle(group: MessGroup, cycleMode: CycleMode, referenceDate: LocalDate, closePreviousCycleId: String?, carryForwardBalances: Map<String, Double>): Result<String> = Result.success("c1")
+    override suspend fun createCycle(group: MessGroup, cycleMode: CycleMode, referenceDate: LocalDate, closePreviousCycleId: String?, carryForwardBalances: Map<String, Double>, startDateEpochDay: Long?, endDateEpochDay: Long?): Result<String> = Result.success("c1")
     override suspend fun updateGroupSettings(group: MessGroup, name: String, currencySymbol: String, cycleMode: CycleMode, weekStartDay: Int, customWeekStartEpochDay: Long): Result<Unit> = Result.success(Unit)
     override suspend fun importWorkbookIntoCycle(group: MessGroup, cycleId: String, existingMembers: List<MessMember>, imported: ImportedWorkbookData): Result<Pair<Int, Int>> = Result.success(0 to 0)
   }

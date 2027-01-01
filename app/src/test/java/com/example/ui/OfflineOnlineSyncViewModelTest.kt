@@ -601,6 +601,8 @@ class OfflineOnlineSyncViewModelTest {
       referenceDate: LocalDate,
       closePreviousCycleId: String?,
       carryForwardBalances: Map<String, Double>,
+      startDateEpochDay: Long?,
+      endDateEpochDay: Long?,
     ): Result<String> = Result.success("cycle_next")
 
     override suspend fun updateGroupSettings(

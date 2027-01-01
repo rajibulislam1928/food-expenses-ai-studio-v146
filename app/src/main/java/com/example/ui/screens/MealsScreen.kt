@@ -37,6 +37,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -47,6 +51,7 @@ import androidx.compose.ui.unit.dp
 import com.example.data.model.CycleStatus
 import com.example.data.model.MealEntry
 import com.example.data.model.MessMember
+import com.example.data.model.MessTransaction
 import com.example.domain.MemberStanding
 import com.example.domain.MessCalculator
 import com.example.ui.MessDashboardData
@@ -73,23 +78,50 @@ fun MealsScreen(
 ) {
   val selectedDate = LocalDate.ofEpochDay(selectedDateEpochDay)
   val todayEpochDay = LocalDate.now().toEpochDay()
+  var datePickerStep by remember(selectedDateEpochDay) { mutableStateOf<MessDatePickerStep?>(null) }
   val isClosed = data.activeCycle?.status == CycleStatus.CLOSED.name
   val canEdit =
     if (data.activeGroup.editPermissionsInitialized) data.currentUserId in data.activeGroup.editorUids
     else data.currentUserId in data.activeGroup.memberUids
 
   val mealsForDate =
-    data.cycleMeals.filter { it.dateEpochDay == selectedDateEpochDay }.associateBy { it.memberId }
+    remember(data.cycleMeals, selectedDateEpochDay) {
+      data.cycleMeals.filter { it.dateEpochDay == selectedDateEpochDay }.associateBy { it.memberId }
+    }
   val dayTotalMeals = mealsForDate.values.sumOf { it.totalMeals() }
+  val guestRecordsForDate =
+    remember(data.summary.guestMealRecords, selectedDateEpochDay) {
+      data.summary.guestMealRecords.filter { it.dateEpochDay == selectedDateEpochDay }
+    }
+  val expensesForDate =
+    remember(data.cycleTransactions, selectedDateEpochDay) {
+      data.cycleTransactions.filter { it.dateEpochDay == selectedDateEpochDay }
+    }
   val standingsByMemberId = data.summary.standings.associateBy { it.member.id }
   val currency = data.activeGroup.currencySymbol
   val mealRate = data.summary.mealRate
 
   val weekDays = (-3L..3L).map { offset -> selectedDateEpochDay + offset }
   val mealsByDay =
-    data.cycleMeals.groupBy { it.dateEpochDay }.mapValues { (_, list) ->
-      list.sumOf { it.totalMeals() }
+    remember(data.cycleMeals) {
+      data.cycleMeals.groupBy { it.dateEpochDay }.mapValues { (_, list) ->
+        list.sumOf { it.totalMeals() }
+      }
     }
+
+  datePickerStep?.let { step ->
+    MessDatePickerDialog(
+      selectedEpochDay = selectedDateEpochDay,
+      initialStep = step,
+      tagPrefix = "meals",
+      todayEpochDay = todayEpochDay,
+      onDismiss = { datePickerStep = null },
+      onConfirmDate = { pickedDay ->
+        onSelectDate(pickedDay)
+        datePickerStep = null
+      },
+    )
+  }
 
   LazyColumn(
     modifier = Modifier.fillMaxSize().testTag("meals_list"),
@@ -121,15 +153,24 @@ fun MealsScreen(
               )
             }
 
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Column(
+              horizontalAlignment = Alignment.CenterHorizontally,
+              modifier =
+                Modifier.weight(1f)
+                  .clip(RoundedCornerShape(10.dp))
+                  .clickable { datePickerStep = MessDatePickerStep.CALENDAR }
+                  .padding(vertical = 4.dp),
+            ) {
               Text(
                 text = selectedDate.format(DateTimeFormatter.ofPattern("EEE, MMM d, yyyy", Locale.US)),
                 style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.testTag("meals_selected_date_label"),
               )
               Text(
                 text = "Day Total: ${MessCalculator.formatMeals(dayTotalMeals)} meals",
                 style = MaterialTheme.typography.labelLarge.merge(TabularNumberStyle),
                 color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.testTag("meals_day_total_label"),
               )
             }
 
@@ -143,6 +184,13 @@ fun MealsScreen(
               )
             }
           }
+
+          // 3 tappable date header parts: Year, Month, Date/day grid jump
+          ThreePartDateHeader(
+            date = selectedDate,
+            tagPrefix = "meals",
+            onOpenStep = { step -> datePickerStep = step },
+          )
 
           LazyRow(
             modifier = Modifier.fillMaxWidth(),
@@ -268,14 +316,92 @@ fun MealsScreen(
       }
     }
 
-    if (data.summary.guestMealRecords.isNotEmpty()) {
+    if (guestRecordsForDate.isNotEmpty()) {
       item {
         GuestMealEntriesSectionCard(
-          records = data.summary.guestMealRecords,
+          records = guestRecordsForDate,
           currency = currency,
           mealRate = mealRate,
           sectionTag = "meals_guest_entries_section",
         )
+      }
+    }
+
+    item {
+      MealsDayExpensesSectionCard(
+        selectedDate = selectedDate,
+        expenses = expensesForDate,
+        currency = currency,
+      )
+    }
+  }
+}
+
+@Composable
+private fun MealsDayExpensesSectionCard(
+  selectedDate: LocalDate,
+  expenses: List<MessTransaction>,
+  currency: String,
+) {
+  val total = expenses.sumOf { it.amount }
+  val formattedDate =
+    remember(selectedDate) {
+      selectedDate.format(DateTimeFormatter.ofPattern("MMM d, yyyy", Locale.US))
+    }
+
+  LiquidGlassSurfaceCard(
+    modifier = Modifier.fillMaxWidth().testTag("meals_day_expenses_section"),
+    shape = RoundedCornerShape(16.dp),
+  ) {
+    Column(
+      modifier = Modifier.padding(16.dp),
+      verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Text(
+          text = "Expenses ($formattedDate)",
+          style = MaterialTheme.typography.titleSmall,
+        )
+        Text(
+          text = "${expenses.size} entries · ${MessCalculator.formatAmount(total, currency)}",
+          style = MaterialTheme.typography.labelLarge.merge(TabularNumberStyle),
+          color = MaterialTheme.colorScheme.primary,
+          modifier = Modifier.testTag("meals_day_expenses_total"),
+        )
+      }
+      if (expenses.isEmpty()) {
+        Text(
+          text = "No expenses logged on $formattedDate.",
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+          modifier = Modifier.testTag("meals_day_expenses_empty"),
+        )
+      } else {
+        expenses.forEach { tx ->
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Text(
+              text = tx.title,
+              style = MaterialTheme.typography.bodyMedium,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+              modifier = Modifier.weight(1f),
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+              text = MessCalculator.formatAmount(tx.amount, currency),
+              style = MaterialTheme.typography.bodyMedium.merge(TabularNumberStyle),
+              fontWeight = FontWeight.SemiBold,
+            )
+          }
+        }
       }
     }
   }

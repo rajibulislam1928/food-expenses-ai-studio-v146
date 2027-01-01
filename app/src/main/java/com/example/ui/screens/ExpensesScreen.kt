@@ -55,6 +55,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -103,20 +104,39 @@ fun ExpensesScreen(
     else data.currentUserId in data.activeGroup.memberUids
   val memberById = data.members.associateBy { it.id }
 
+  var selectedDateFilterEpochDay by rememberSaveable { mutableStateOf<Long?>(null) }
+  var filterPickerStep by remember(selectedDateFilterEpochDay) { mutableStateOf<MessDatePickerStep?>(null) }
+
   val filteredTx =
-    remember(data.cycleTransactions, selectedFilter) {
-      when (selectedFilter) {
-        TxFilter.ALL -> data.cycleTransactions
-        TxFilter.BAZAAR -> data.cycleTransactions.filter { it.type == TransactionType.BAZAAR.name }
-        TxFilter.FIXED_UTILITY ->
-          data.cycleTransactions.filter { it.type == TransactionType.FIXED_UTILITY.name }
-        TxFilter.DEPOSIT -> data.cycleTransactions.filter { it.type == TransactionType.DEPOSIT.name }
-        TxFilter.SETTLEMENT ->
-          data.cycleTransactions.filter { it.type == TransactionType.SETTLEMENT.name }
-      }
+    remember(data.cycleTransactions, selectedFilter, selectedDateFilterEpochDay) {
+      val byType =
+        when (selectedFilter) {
+          TxFilter.ALL -> data.cycleTransactions
+          TxFilter.BAZAAR -> data.cycleTransactions.filter { it.type == TransactionType.BAZAAR.name }
+          TxFilter.FIXED_UTILITY ->
+            data.cycleTransactions.filter { it.type == TransactionType.FIXED_UTILITY.name }
+          TxFilter.DEPOSIT -> data.cycleTransactions.filter { it.type == TransactionType.DEPOSIT.name }
+          TxFilter.SETTLEMENT ->
+            data.cycleTransactions.filter { it.type == TransactionType.SETTLEMENT.name }
+        }
+      val pickedDate = selectedDateFilterEpochDay
+      if (pickedDate != null) byType.filter { it.dateEpochDay == pickedDate } else byType
     }
 
   val filteredTotal = filteredTx.sumOf { it.amount }
+
+  filterPickerStep?.let { step ->
+    MessDatePickerDialog(
+      selectedEpochDay = selectedDateFilterEpochDay ?: LocalDate.now().toEpochDay(),
+      initialStep = step,
+      tagPrefix = "expenses_filter",
+      onDismiss = { filterPickerStep = null },
+      onConfirmDate = { pickedDay ->
+        selectedDateFilterEpochDay = pickedDay
+        filterPickerStep = null
+      },
+    )
+  }
 
   LazyColumn(
     modifier = Modifier.fillMaxSize(),
@@ -153,6 +173,42 @@ fun ExpensesScreen(
     }
 
     item {
+      Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+          modifier = Modifier.fillMaxWidth().testTag("expenses_date_filter_row"),
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          LiquidGlassToggleChip(
+            selected = selectedDateFilterEpochDay == null,
+            onClick = { selectedDateFilterEpochDay = null },
+            label = { Text("All Dates") },
+            modifier = Modifier.height(44.dp).testTag("expenses_date_filter_all"),
+          )
+          OutlinedButton(
+            onClick = { filterPickerStep = MessDatePickerStep.CALENDAR },
+            modifier = Modifier.weight(1f).height(44.dp).testTag("expenses_pick_date_filter_button"),
+            shape = RoundedCornerShape(12.dp),
+          ) {
+            val labelText =
+              selectedDateFilterEpochDay?.let {
+                LocalDate.ofEpochDay(it).format(DateTimeFormatter.ofPattern("EEE, MMM d, yyyy", Locale.US))
+              } ?: "Jump to Date"
+            Text(labelText, maxLines = 1, overflow = TextOverflow.Ellipsis)
+          }
+        }
+        val activeFilterDay = selectedDateFilterEpochDay
+        if (activeFilterDay != null) {
+          ThreePartDateHeader(
+            date = LocalDate.ofEpochDay(activeFilterDay),
+            tagPrefix = "expenses_filter",
+            onOpenStep = { step -> filterPickerStep = step },
+          )
+        }
+      }
+    }
+
+    item {
       Surface(
         shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
@@ -172,6 +228,7 @@ fun ExpensesScreen(
             text = MessCalculator.formatAmount(filteredTotal, currency),
             style = MaterialTheme.typography.titleMedium.merge(TabularNumberStyle),
             fontWeight = FontWeight.Bold,
+            modifier = Modifier.testTag("expenses_filtered_total"),
           )
         }
       }

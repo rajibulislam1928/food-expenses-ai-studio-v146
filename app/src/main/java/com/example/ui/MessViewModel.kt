@@ -48,6 +48,7 @@ import com.example.data.sync.SyncOperationStatus
 import com.example.data.sync.UpsertMealOp
 import com.example.data.unwrapFirestoreException
 import com.example.domain.BulkBazaarItem
+import com.example.domain.CycleDatePolicy
 import com.example.domain.CycleSummary
 import com.example.domain.MemberStanding
 import com.example.domain.MessCalculator
@@ -585,7 +586,15 @@ class MessViewModel(
   }
 
   fun selectDate(epochDay: Long) {
-    _selectedDateEpochDay.value = epochDay
+    val safeEpochDay =
+      runCatching { MessInputValidator.validateEpochDay(epochDay) }.getOrElse { err ->
+        _snackbarMessage.value =
+          err.localizedMessage ?: "Selected date is outside the valid calendar range."
+        return
+      }
+    _selectedDateEpochDay.value = safeEpochDay
+    // Clear stale date/save error messages whenever the picked date changes.
+    _snackbarMessage.value = null
   }
 
   fun selectTxFilter(filter: TxFilter) {
@@ -1174,6 +1183,11 @@ class MessViewModel(
       return
     }
 
+    val safeDate =
+      runCatching { MessInputValidator.validateEpochDay(dateEpochDay) }.getOrElse { err ->
+        _snackbarMessage.value = err.localizedMessage ?: "Selected date is invalid."
+        return
+      }
     val safeL = lunch.coerceIn(0.0, 20.0)
     val safeD = dinner.coerceIn(0.0, 20.0)
     val safeG = guestMeals.coerceIn(0.0, 50.0)
@@ -1183,7 +1197,7 @@ class MessViewModel(
         groupId = data.activeGroup.id,
         cycleId = cycle.id,
         memberId = memberId,
-        dateEpochDay = dateEpochDay,
+        dateEpochDay = safeDate,
         lunch = safeL,
         dinner = safeD,
         guestMeals = safeG,
@@ -1203,7 +1217,7 @@ class MessViewModel(
           group = data.activeGroup,
           cycleId = cycle.id,
           memberId = memberId,
-          dateEpochDay = dateEpochDay,
+          dateEpochDay = safeDate,
           lunch = safeL,
           dinner = safeD,
           guestMeals = safeG,
@@ -1448,7 +1462,7 @@ class MessViewModel(
             notes = op.notes,
             amount = amount,
             paidByMemberId = paidByMemberId,
-            dateEpochDay = dateEpochDay,
+            dateEpochDay = safeDate,
             actorName = actorName,
             targetMemberName = payerLabel,
             expectedUid = currentUserId,
@@ -1525,7 +1539,7 @@ class MessViewModel(
             items = validItems,
             sharedNotes = op.sharedNotes,
             paidByMemberId = paidByMemberId,
-            dateEpochDay = dateEpochDay,
+            dateEpochDay = safeDate,
             actorName = actorName,
             targetMemberName = payerLabel,
             expectedUid = currentUserId,
@@ -1672,19 +1686,27 @@ class MessViewModel(
     cycleMode: CycleMode,
     closeCurrentCycle: Boolean,
     rolloverPositiveBalances: Boolean,
+    startDateEpochDay: Long? = null,
+    endDateEpochDay: Long? = null,
   ) {
     val data = (uiState.value as? MessUiState.Ready)?.data ?: return
     if (!canCurrentUserEdit(data)) {
       _snackbarMessage.value = "You don't have permission to create billing cycles."
       return
     }
+    val resolvedStart =
+      startDateEpochDay
+        ?: CycleDatePolicy.defaultStartEpochDay(data.cycles, data.activeCycle)
+    val resolvedEnd =
+      endDateEpochDay
+        ?: CycleDatePolicy.defaultEndEpochDay(resolvedStart, cycleMode)
+    val rangeError = CycleDatePolicy.validateRange(resolvedStart, resolvedEnd, data.cycles)
+    if (rangeError != null) {
+      _snackbarMessage.value = rangeError
+      return
+    }
     val prevCycle = data.activeCycle
-    val referenceDate =
-      if (prevCycle != null) {
-        LocalDate.ofEpochDay(prevCycle.endDateEpochDay).plusDays(1)
-      } else {
-        LocalDate.now()
-      }
+    val referenceDate = LocalDate.ofEpochDay(resolvedStart)
     val carryBalances =
       if (rolloverPositiveBalances) {
         data.summary.standings
@@ -1703,10 +1725,13 @@ class MessViewModel(
           referenceDate = referenceDate,
           closePreviousCycleId = if (closeCurrentCycle) prevCycle?.id else null,
           carryForwardBalances = carryBalances,
+          startDateEpochDay = resolvedStart,
+          endDateEpochDay = resolvedEnd,
         )
         .onSuccess {
           viewedCycleByGroupId.value = viewedCycleByGroupId.value - data.activeGroup.id
-          _snackbarMessage.value = "New ${cycleMode.label.lowercase()} cycle started"
+          _snackbarMessage.value =
+            "New cycle started (${CycleDatePolicy.formatRange(resolvedStart, resolvedEnd)})"
         }
         .onFailure { err -> _snackbarMessage.value = err.localizedMessage ?: "Could not start cycle." }
       _isBusy.value = false
