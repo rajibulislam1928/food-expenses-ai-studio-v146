@@ -161,7 +161,7 @@ class CycleManagementUiTest {
     composeRule.onNodeWithTag("confirm_new_cycle_button").performClick()
     composeRule.waitForIdle()
     assertEquals(0, saveAttempts)
-    composeRule.onNodeWithTag("new_cycle_error_banner").assertIsDisplayed()
+    composeRule.onNodeWithTag("new_cycle_error_banner").performScrollTo().assertIsDisplayed()
 
     // Pick valid Start Date Dec 5 -> error clears immediately & End auto-shifts to Jan 4, 2027 (31 days)
     composeRule.onNodeWithTag("new_cycle_start_date_button").performScrollTo().performClick()

@@ -277,8 +277,8 @@ class CycleDatePickerTest {
     composeRule.waitForIdle()
 
     assertEquals(pastDay, selectedDay)
-    composeRule.onNodeWithTag("meals_selected_date_label").assertTextContains("Sat, Mar 15, 2025")
-    composeRule.onNodeWithTag("meals_day_total_label").assertTextContains("5 meals")
+    composeRule.onNodeWithTag("meals_selected_date_label", useUnmergedTree = true).assertTextContains("Sat, Mar 15, 2025")
+    composeRule.onNodeWithTag("meals_day_total_label", useUnmergedTree = true).assertTextContains("5 meals")
     composeRule.onNodeWithTag("meals_list").performScrollToNode(hasTestTag("meals_day_expenses_section"))
     composeRule.onNodeWithText("Past Rice").fetchSemanticsNode()
     composeRule.onNodeWithTag("meals_day_expenses_total").assertTextContains("1 entries · ₹450")
@@ -296,8 +296,8 @@ class CycleDatePickerTest {
     composeRule.waitForIdle()
 
     assertEquals(futureEmptyDay, selectedDay)
-    composeRule.onNodeWithTag("meals_selected_date_label").assertTextContains("Sun, Aug 22, 2027")
-    composeRule.onNodeWithTag("meals_day_total_label").assertTextContains("0 meals")
+    composeRule.onNodeWithTag("meals_selected_date_label", useUnmergedTree = true).assertTextContains("Sun, Aug 22, 2027")
+    composeRule.onNodeWithTag("meals_day_total_label", useUnmergedTree = true).assertTextContains("0 meals")
     composeRule.onNodeWithTag("meals_list").performScrollToNode(hasTestTag("meals_day_expenses_section"))
     composeRule.onNodeWithTag("meals_day_expenses_total").assertTextContains("0 entries · ₹0")
     composeRule.onNodeWithTag("meals_day_expenses_empty").fetchSemanticsNode()
