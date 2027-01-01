@@ -19,8 +19,10 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
@@ -211,13 +213,13 @@ fun MessDatePickerDialog(
       color = MaterialTheme.colorScheme.surface,
       modifier =
         Modifier.fillMaxWidth()
-          .padding(horizontal = 16.dp)
+          .padding(horizontal = 16.dp, vertical = 8.dp)
           .widthIn(max = 368.dp)
           .testTag("${tagPrefix}_picker_dialog"),
     ) {
       Column(
-        modifier = Modifier.padding(18.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        modifier = Modifier.verticalScroll(rememberScrollState()).padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
       ) {
         Row(
           modifier = Modifier.fillMaxWidth(),
@@ -236,7 +238,8 @@ fun MessDatePickerDialog(
               displayedYearMonth = YearMonth.from(todayDate)
               activeStep = MessDatePickerStep.CALENDAR
             },
-            modifier = Modifier.testTag("${tagPrefix}_picker_today"),
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+            modifier = Modifier.height(32.dp).testTag("${tagPrefix}_picker_today"),
           ) {
             Text("Today")
           }
@@ -244,7 +247,7 @@ fun MessDatePickerDialog(
 
         Text(
           text = draftDate.format(FULL_DATE_DISPLAY_FORMAT),
-          style = MaterialTheme.typography.headlineSmall.merge(TabularNumberStyle),
+          style = MaterialTheme.typography.titleLarge.merge(TabularNumberStyle),
           fontWeight = FontWeight.Bold,
           color = MaterialTheme.colorScheme.onSurface,
         )
@@ -282,7 +285,7 @@ fun MessDatePickerDialog(
 
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
 
-        Box(modifier = Modifier.fillMaxWidth().height(296.dp)) {
+        Box(modifier = Modifier.fillMaxWidth().height(238.dp)) {
           when (activeStep) {
             MessDatePickerStep.YEAR -> {
               val years = remember(minDate.year, maxDate.year) { (minDate.year..maxDate.year).toList() }
@@ -295,7 +298,7 @@ fun MessDatePickerDialog(
                 contentPadding = PaddingValues(vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.fillMaxWidth().height(296.dp).testTag("${tagPrefix}_picker_year_grid"),
+                modifier = Modifier.fillMaxWidth().height(238.dp).testTag("${tagPrefix}_picker_year_grid"),
               ) {
                 items(years, key = { it }) { year ->
                   val isSelected = year == draftDate.year
@@ -336,11 +339,11 @@ fun MessDatePickerDialog(
 
             MessDatePickerStep.MONTH -> {
               Column(
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
                 modifier = Modifier.fillMaxWidth(),
               ) {
                 Row(
-                  modifier = Modifier.fillMaxWidth(),
+                  modifier = Modifier.fillMaxWidth().height(36.dp),
                   horizontalArrangement = Arrangement.SpaceBetween,
                   verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -350,6 +353,7 @@ fun MessDatePickerDialog(
                       displayedYearMonth = displayedYearMonth.withYear(prevYear)
                     },
                     enabled = displayedYearMonth.year > minDate.year,
+                    modifier = Modifier.size(36.dp),
                   ) {
                     Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, contentDescription = "Previous year")
                   }
@@ -366,13 +370,14 @@ fun MessDatePickerDialog(
                       displayedYearMonth = displayedYearMonth.withYear(nextYear)
                     },
                     enabled = displayedYearMonth.year < maxDate.year,
+                    modifier = Modifier.size(36.dp),
                   ) {
                     Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "Next year")
                   }
                 }
 
                 val months = Month.entries
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                   months.chunked(3).forEach { rowMonths ->
                     Row(
                       modifier = Modifier.fillMaxWidth(),
@@ -406,7 +411,7 @@ fun MessDatePickerDialog(
                             else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
                           modifier =
                             Modifier.weight(1f)
-                              .height(48.dp)
+                              .height(42.dp)
                               .semantics { contentDescription = fullMonthName }
                               .testTag("${tagPrefix}_picker_month_${month.value}"),
                         ) {
@@ -433,18 +438,18 @@ fun MessDatePickerDialog(
 
             MessDatePickerStep.CALENDAR -> {
               Column(
-                verticalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
                 modifier = Modifier.fillMaxWidth(),
               ) {
                 Row(
-                  modifier = Modifier.fillMaxWidth(),
+                  modifier = Modifier.fillMaxWidth().height(36.dp),
                   horizontalArrangement = Arrangement.SpaceBetween,
                   verticalAlignment = Alignment.CenterVertically,
                 ) {
                   IconButton(
                     onClick = { displayedYearMonth = displayedYearMonth.minusMonths(1) },
                     enabled = displayedYearMonth.isAfter(YearMonth.from(minDate)),
-                    modifier = Modifier.testTag("${tagPrefix}_picker_prev_month"),
+                    modifier = Modifier.size(36.dp).testTag("${tagPrefix}_picker_prev_month"),
                   ) {
                     Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, contentDescription = "Previous month")
                   }
@@ -459,7 +464,7 @@ fun MessDatePickerDialog(
                   IconButton(
                     onClick = { displayedYearMonth = displayedYearMonth.plusMonths(1) },
                     enabled = displayedYearMonth.isBefore(YearMonth.from(maxDate)),
-                    modifier = Modifier.testTag("${tagPrefix}_picker_next_month"),
+                    modifier = Modifier.size(36.dp).testTag("${tagPrefix}_picker_next_month"),
                   ) {
                     Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "Next month")
                   }
@@ -489,7 +494,7 @@ fun MessDatePickerDialog(
                         val cellIndex = week * 7 + col
                         val dayNum = cellIndex - leadingBlankCells + 1
                         if (cellIndex >= totalCells || dayNum !in 1..daysInMonth) {
-                          Spacer(modifier = Modifier.weight(1f).height(36.dp))
+                          Spacer(modifier = Modifier.weight(1f).height(28.dp))
                         } else {
                           val cellDate = displayedYearMonth.atDay(dayNum)
                           val inBounds = !cellDate.isBefore(minDate) && !cellDate.isAfter(maxDate)
@@ -500,7 +505,7 @@ fun MessDatePickerDialog(
                             contentAlignment = Alignment.Center,
                             modifier =
                               Modifier.weight(1f)
-                                .height(36.dp)
+                                .height(28.dp)
                                 .padding(1.dp)
                                 .clip(CircleShape)
                                 .background(
@@ -587,7 +592,7 @@ private fun PickerStepTab(
     color =
       if (selected) MaterialTheme.colorScheme.primaryContainer
       else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-    modifier = modifier.height(38.dp).testTag(testTag),
+    modifier = modifier.height(34.dp).testTag(testTag),
   ) {
     Box(contentAlignment = Alignment.Center) {
       Text(

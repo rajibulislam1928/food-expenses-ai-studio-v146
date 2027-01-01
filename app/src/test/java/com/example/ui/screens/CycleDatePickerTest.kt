@@ -354,6 +354,7 @@ class CycleDatePickerTest {
 
     composeRule.onNodeWithTag("expenses_pick_date_filter_button").performClick()
     composeRule.onNodeWithTag("expenses_filter_picker_year").performClick()
+    composeRule.onNodeWithTag("expenses_filter_picker_year_grid").performScrollToNode(hasTestTag("expenses_filter_picker_year_2026"))
     composeRule.onNodeWithTag("expenses_filter_picker_year_2026").performClick()
     composeRule.onNodeWithTag("expenses_filter_picker_month_12").performClick()
     composeRule.onNodeWithTag("expenses_filter_picker_day_2026-12-15").performClick()
