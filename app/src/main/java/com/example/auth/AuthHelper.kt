@@ -11,17 +11,24 @@ import androidx.credentials.exceptions.GetCredentialCancellationException
 import androidx.credentials.exceptions.GetCredentialException
 import androidx.credentials.exceptions.NoCredentialException
 import com.example.BuildConfig
+import com.example.security.MessInputValidator
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential.Companion.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseNetworkException
+import com.google.firebase.FirebaseTooManyRequestsException
 import com.google.firebase.auth.AuthCredential
 import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.FirebaseAuthException
+import com.google.firebase.auth.FirebaseAuthInvalidCredentialsException
+import com.google.firebase.auth.FirebaseAuthInvalidUserException
 import com.google.firebase.auth.FirebaseAuthUserCollisionException
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.GoogleAuthProvider
 import com.google.firebase.auth.auth
+import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -231,4 +238,71 @@ fun signOutUser(context: Context? = null) {
       Firebase.auth.signOut()
     }
   }
+}
+
+object PasswordResetErrorCodes {
+  const val SENT = "sent"
+  const val INVALID_EMAIL = "invalid-email"
+  const val USER_NOT_FOUND = "user-not-found"
+  const val TOO_MANY_REQUESTS = "too-many-requests"
+  const val NETWORK_REQUEST_FAILED = "network-request-failed"
+  const val OPERATION_NOT_ALLOWED = "operation-not-allowed"
+  const val INVALID_API_KEY = "invalid-api-key"
+  const val APP_NOT_AUTHORIZED = "app-not-authorized"
+  const val UNKNOWN = "unknown"
+}
+
+interface AuthActionRepository {
+  suspend fun sendPasswordResetEmail(email: String)
+}
+
+class FirebaseAuthActionRepository(
+  private val authProvider: () -> FirebaseAuth = { Firebase.auth },
+) : AuthActionRepository {
+  override suspend fun sendPasswordResetEmail(email: String) {
+    val cleanEmail = MessInputValidator.normalizeEmailInput(email)
+    // Uses the exact shared default FirebaseAuth instance configured from google-services.json.
+    authProvider().sendPasswordResetEmail(cleanEmail).await()
+  }
+}
+
+fun classifyPasswordResetErrorCode(error: Throwable): String {
+  var current: Throwable? = error
+  val visited = HashSet<Throwable>()
+  while (current != null && visited.add(current)) {
+    when (current) {
+      is FirebaseTooManyRequestsException -> return PasswordResetErrorCodes.TOO_MANY_REQUESTS
+      is FirebaseNetworkException -> return PasswordResetErrorCodes.NETWORK_REQUEST_FAILED
+      is FirebaseAuthException -> {
+        when (current.errorCode.trim().uppercase(Locale.US)) {
+          "ERROR_INVALID_EMAIL",
+          "INVALID_EMAIL",
+          "ERROR_INVALID_RECIPIENT_EMAIL",
+          "INVALID_RECIPIENT_EMAIL" -> return PasswordResetErrorCodes.INVALID_EMAIL
+          "ERROR_USER_NOT_FOUND",
+          "USER_NOT_FOUND",
+          "EMAIL_NOT_FOUND" -> return PasswordResetErrorCodes.USER_NOT_FOUND
+          "ERROR_TOO_MANY_REQUESTS",
+          "TOO_MANY_REQUESTS",
+          "RESET_PASSWORD_EXCEED_LIMIT" -> return PasswordResetErrorCodes.TOO_MANY_REQUESTS
+          "ERROR_NETWORK_REQUEST_FAILED",
+          "NETWORK_REQUEST_FAILED" -> return PasswordResetErrorCodes.NETWORK_REQUEST_FAILED
+          "ERROR_OPERATION_NOT_ALLOWED",
+          "OPERATION_NOT_ALLOWED" -> return PasswordResetErrorCodes.OPERATION_NOT_ALLOWED
+          "ERROR_INVALID_API_KEY",
+          "INVALID_API_KEY" -> return PasswordResetErrorCodes.INVALID_API_KEY
+          "ERROR_APP_NOT_AUTHORIZED",
+          "APP_NOT_AUTHORIZED",
+          "ERROR_UNAUTHORIZED_DOMAIN",
+          "UNAUTHORIZED_DOMAIN" -> return PasswordResetErrorCodes.APP_NOT_AUTHORIZED
+        }
+        when (current) {
+          is FirebaseAuthInvalidUserException -> return PasswordResetErrorCodes.USER_NOT_FOUND
+          is FirebaseAuthInvalidCredentialsException -> return PasswordResetErrorCodes.INVALID_EMAIL
+        }
+      }
+    }
+    current = current.cause
+  }
+  return PasswordResetErrorCodes.UNKNOWN
 }

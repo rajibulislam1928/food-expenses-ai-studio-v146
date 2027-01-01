@@ -66,6 +66,19 @@ internal object SecurityAuditLogger {
     logEvent(type, "uid=${shortDigest(uid)} attempts=$attemptCount")
   }
 
+  fun logPasswordReset(code: String, email: String = "") {
+    val cleanCode = code.trim().ifEmpty { "unknown" }.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+    val detail = if (email.isNotBlank()) {
+      "code=$cleanCode acct=${shortDigest(email.trim().lowercase())}"
+    } else {
+      "code=$cleanCode"
+    }
+    logEvent("PASSWORD_RESET", detail)
+    if (BuildConfig.DEBUG) {
+      runCatching { Log.d("AuthPasswordReset", "sendPasswordResetEmail result code=$cleanCode") }
+    }
+  }
+
   internal fun recentEventsSnapshot(): List<String> = synchronized(eventHistory) { eventHistory.toList() }
 
   internal fun clearEventsForTest() {

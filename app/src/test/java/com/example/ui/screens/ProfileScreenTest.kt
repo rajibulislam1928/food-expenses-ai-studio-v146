@@ -124,7 +124,7 @@ class ProfileScreenTest {
           isGoogleLinked = true,
           canUpdatePhoto = true,
           isBusy = false,
-          currentVersionName = "1.4.26",
+          currentVersionName = "1.4.27",
           appUpdateState = AppUpdateUiState.Idle,
           lastSyncedMillis = 1_700_000_000_000L,
           onNavigateBack = {},

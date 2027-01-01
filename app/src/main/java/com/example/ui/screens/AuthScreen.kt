@@ -45,6 +45,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -71,7 +72,13 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
+import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.R
+import com.example.auth.AuthActionRepository
+import com.example.auth.AuthViewModel
+import com.example.auth.FirebaseAuthActionRepository
 import com.example.auth.GoogleSignInOutcome
 import com.example.auth.LoginCheckResult
 import com.example.auth.LoginThrottlePolicy
@@ -107,11 +114,50 @@ fun AuthScreen(
   loginThrottlePreferences: LoginThrottlePreferences? = null,
   signInWithEmailAction: (suspend (String, String) -> Unit)? = null,
   createAccountWithEmailAction: (suspend (String, String) -> Unit)? = null,
+  authViewModel: AuthViewModel? = null,
+  sendPasswordResetAction: (suspend (String) -> Unit)? = null,
 ) {
   val context = LocalContext.current
   val scope = rememberCoroutineScope()
   val throttle = remember(context, loginThrottlePreferences) {
     loginThrottlePreferences ?: LoginThrottlePreferences(context.applicationContext)
+  }
+  val viewModelStoreOwner = LocalViewModelStoreOwner.current
+  val useViewModelStore =
+    authViewModel == null &&
+      sendPasswordResetAction == null &&
+      loginThrottlePreferences == null &&
+      viewModelStoreOwner != null
+  val resolvedAuthViewModel =
+    when {
+      authViewModel != null -> authViewModel
+      useViewModelStore ->
+        viewModel(
+          viewModelStoreOwner = viewModelStoreOwner!!,
+          factory = AuthViewModel.factory(throttle),
+        )
+      else ->
+        remember(throttle, sendPasswordResetAction) {
+          AuthViewModel(
+            authRepository =
+              if (sendPasswordResetAction != null) {
+                object : AuthActionRepository {
+                  override suspend fun sendPasswordResetEmail(email: String) {
+                    sendPasswordResetAction(email)
+                  }
+                }
+              } else {
+                FirebaseAuthActionRepository()
+              },
+            throttlePreferences = throttle,
+          )
+        }
+    }
+  val resetUiState by resolvedAuthViewModel.resetUiState.collectAsStateWithLifecycle()
+  if (authViewModel == null && !useViewModelStore) {
+    DisposableEffect(resolvedAuthViewModel) {
+      onDispose { resolvedAuthViewModel.stopCooldownTimer() }
+    }
   }
   var isLoading by remember { mutableStateOf(false) }
   var isGoogleLoading by remember { mutableStateOf(false) }
@@ -134,6 +180,10 @@ fun AuthScreen(
         )
       }
     }
+  }
+
+  LaunchedEffect(email, resolvedAuthViewModel) {
+    resolvedAuthViewModel.syncPersistedCooldown(email)
   }
 
   LaunchedEffect(email, isCreatingAccount, throttleRefreshTick) {
@@ -170,7 +220,7 @@ fun AuthScreen(
       }
     }
 
-  val busy = isLoading || isGoogleLoading
+  val busy = isLoading || isGoogleLoading || resetUiState.isSending
 
   LiquidGlassBackdrop(modifier = Modifier.fillMaxSize()) {
     Box(
@@ -289,6 +339,7 @@ fun AuthScreen(
               isGoogleLoading = true
               errorMessage = null
               statusMessage = null
+              resolvedAuthViewModel.clearResetMessages()
               scope.launch {
                 try {
                   val activityContext = context.findActivity() ?: context
@@ -368,6 +419,7 @@ fun AuthScreen(
             onValueChange = {
               email = MessInputValidator.normalizeEmailInput(it)
               errorMessage = null
+              resolvedAuthViewModel.clearResetMessages()
             },
             modifier = Modifier.fillMaxWidth().testTag("email_field"),
             label = { Text("Email") },
@@ -443,7 +495,10 @@ fun AuthScreen(
             LoginCheckResult.Allowed -> Unit
           }
 
-          errorMessage?.let {
+          val displayedError = resetUiState.errorMessage ?: errorMessage
+          val displayedStatus = resetUiState.statusMessage ?: statusMessage
+
+          displayedError?.let {
             Surface(
               color = MaterialTheme.colorScheme.errorContainer,
               shape = RoundedCornerShape(14.dp),
@@ -459,13 +514,20 @@ fun AuthScreen(
             Spacer(modifier = Modifier.height(10.dp))
           }
 
-          statusMessage?.let {
-            Text(
-              text = it,
-              color = MaterialTheme.colorScheme.primary,
-              style = MaterialTheme.typography.bodyMedium,
-              modifier = Modifier.padding(bottom = 10.dp),
-            )
+          displayedStatus?.let {
+            Surface(
+              color = MaterialTheme.colorScheme.primaryContainer,
+              shape = RoundedCornerShape(14.dp),
+              modifier = Modifier.fillMaxWidth().semantics(mergeDescendants = true) {}.testTag("auth_status_banner"),
+            ) {
+              Text(
+                text = it,
+                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.padding(14.dp),
+              )
+            }
+            Spacer(modifier = Modifier.height(10.dp))
           }
 
           OutlinedButton(
@@ -482,6 +544,7 @@ fun AuthScreen(
                   isLoading = true
                   errorMessage = null
                   statusMessage = null
+                  resolvedAuthViewModel.clearResetMessages()
                   scope.launch {
                     try {
                       if (isCreatingAccount) {
@@ -609,65 +672,24 @@ fun AuthScreen(
             verticalAlignment = Alignment.CenterVertically,
           ) {
             if (!isCreatingAccount) {
+              val cooldownRemaining = resetUiState.cooldownRemainingSeconds
+              val isLocked = throttleCheck is LoginCheckResult.Locked
+              val resetLabel =
+                when {
+                  resetUiState.isSending -> "Sending..."
+                  cooldownRemaining > 0 -> "Resend in ${cooldownRemaining}s"
+                  else -> "Forgot password?"
+                }
               TextButton(
                 onClick = {
-                  val cleanEmail = email.trim()
-                  if (!android.util.Patterns.EMAIL_ADDRESS.matcher(cleanEmail).matches()) {
-                    errorMessage = "Enter your email above, then tap Forgot password."
-                    return@TextButton
-                  }
-                  isLoading = true
                   errorMessage = null
                   statusMessage = null
-                  scope.launch {
-                    try {
-                      when (val gate = throttle.checkPasswordReset(cleanEmail)) {
-                        is LoginCheckResult.Locked -> {
-                          errorMessage =
-                            "Account temporarily locked. Try again in ${LoginThrottlePolicy.formatRemainingDuration(gate.remainingMillis)}."
-                          return@launch
-                        }
-                        is LoginCheckResult.Throttled -> {
-                          errorMessage =
-                            "Please wait ${LoginThrottlePolicy.formatRemainingDuration(gate.remainingMillis)} before requesting another reset email."
-                          return@launch
-                        }
-                        LoginCheckResult.Allowed -> Unit
-                      }
-                      throttle.recordPasswordResetRequest(cleanEmail)
-                      Firebase.auth.sendPasswordResetEmail(cleanEmail).await()
-                      statusMessage =
-                        "If an account exists for that email, a password reset email has been sent."
-                    } catch (e: CancellationException) {
-                      throw e
-                    } catch (_: FirebaseAuthInvalidUserException) {
-                      statusMessage =
-                        "If an account exists for that email, a password reset email has been sent."
-                    } catch (_: FirebaseTooManyRequestsException) {
-                      throttle.recordSignInFailure(cleanEmail, forceLock = true)
-                      throttleRefreshTick++
-                      errorMessage = null
-                    } catch (_: FirebaseNetworkException) {
-                      errorMessage =
-                        "Network error. Check your internet connection and try again."
-                    } catch (e: Exception) {
-                      if (e is FirebaseAuthException && e.errorCode == "ERROR_TOO_MANY_REQUESTS") {
-                        throttle.recordSignInFailure(cleanEmail, forceLock = true)
-                        throttleRefreshTick++
-                        errorMessage = null
-                      } else {
-                        errorMessage =
-                          "Could not send the reset email right now. Please try again later."
-                      }
-                    } finally {
-                      isLoading = false
-                    }
-                  }
+                  resolvedAuthViewModel.requestPasswordReset(email)
                 },
-                enabled = !busy,
+                enabled = !busy && cooldownRemaining == 0 && !isLocked,
                 modifier = Modifier.testTag("forgot_password_button"),
               ) {
-                Text("Forgot password?")
+                Text(resetLabel)
               }
             } else {
               Spacer(modifier = Modifier.width(1.dp))
@@ -679,6 +701,7 @@ fun AuthScreen(
                 passwordVisible = false
                 errorMessage = null
                 statusMessage = null
+                resolvedAuthViewModel.clearResetMessages()
               },
               enabled = !busy,
               modifier = Modifier.testTag("auth_mode_toggle"),
