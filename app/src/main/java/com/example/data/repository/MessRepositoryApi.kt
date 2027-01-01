@@ -72,7 +72,15 @@ interface MessRepositoryApi {
     groupId: String?,
     member: MessMember?,
     newName: String,
+    expectedUid: String? = null,
+    serverTimeoutMs: Long = 10_000L,
   ): Result<Unit>
+
+  suspend fun mergeDuplicateMembers(
+    group: MessGroup,
+    canonicalMemberId: String,
+    duplicateMemberId: String,
+  ): Result<Int>
 
   suspend fun updateMyMemberPhoto(
     groupId: String,

@@ -52,10 +52,12 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.foundation.clickable
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -78,7 +80,9 @@ import com.example.data.model.MessMember
 import com.example.data.model.MessTransaction
 import com.example.data.model.TransactionType
 import com.example.domain.CycleDatePolicy
+import com.example.domain.DuplicateMemberCandidate
 import com.example.domain.MemberContributionSummary
+import com.example.domain.MemberDuplicatePolicy
 import com.example.domain.MemberStanding
 import com.example.domain.MessCalculator
 import com.example.domain.ReminderMessageBuilder
@@ -115,6 +119,7 @@ fun LedgerScreen(
   onCopiedCode: (String) -> Unit,
   onRegenerateInviteCode: () -> Unit = {},
   todayEpochDay: Long = LocalDate.now().toEpochDay(),
+  onMergeDuplicateMember: (canonical: MessMember, duplicate: MessMember) -> Unit = { _, _ -> },
 ) {
   val context = LocalContext.current
   val currency = data.activeGroup.currencySymbol
@@ -133,8 +138,15 @@ fun LedgerScreen(
   var showResetConfirmation by remember { mutableStateOf(false) }
   var showRotateInviteConfirmation by remember { mutableStateOf(false) }
   var pendingSettle by remember { mutableStateOf<MemberStanding?>(null) }
+  var pendingMergePair by remember { mutableStateOf<DuplicateMemberCandidate?>(null) }
+  var pendingManualMergeSource by remember { mutableStateOf<MessMember?>(null) }
   var memberSearchQuery by remember { mutableStateOf("") }
   var expandedContributionIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+
+  val duplicateCandidates =
+    remember(data.members, data.activeGroup.ownerUid) {
+      MemberDuplicatePolicy.findDuplicateCandidates(data.members, data.activeGroup.ownerUid)
+    }
 
   val filteredStandings =
     remember(data.summary.standings, memberSearchQuery) {
@@ -365,6 +377,7 @@ fun LedgerScreen(
     // 3. Members Directory
     item {
       LiquidGlassSurfaceCard(
+        modifier = Modifier.fillMaxWidth().testTag("ledger_members_directory_card"),
         shape = RoundedCornerShape(16.dp),
       ) {
         Column(
@@ -388,6 +401,52 @@ fun LedgerScreen(
                 Icon(Icons.Filled.PersonAdd, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.width(6.dp))
                 Text("Add")
+              }
+            }
+          }
+
+          if (isManager && duplicateCandidates.isNotEmpty()) {
+            Surface(
+              color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.55f),
+              shape = RoundedCornerShape(12.dp),
+              modifier = Modifier.fillMaxWidth().testTag("duplicate_members_banner"),
+            ) {
+              Column(
+                modifier = Modifier.padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+              ) {
+                Text(
+                  text = "Duplicate Member Profiles Detected (${duplicateCandidates.size})",
+                  style = MaterialTheme.typography.titleSmall,
+                  fontWeight = FontWeight.SemiBold,
+                )
+                duplicateCandidates.forEach { candidate ->
+                  Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                  ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                      Text(
+                        text = "\"${candidate.duplicate.name}\" → \"${candidate.canonical.name}\"",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Medium,
+                      )
+                      Text(
+                        text = candidate.reason,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                      )
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    OutlinedButton(
+                      onClick = { pendingMergePair = candidate },
+                      modifier = Modifier.testTag("merge_duplicate_${candidate.duplicate.id}"),
+                    ) {
+                      Text("Merge")
+                    }
+                  }
+                }
               }
             }
           }
@@ -595,17 +654,35 @@ fun LedgerScreen(
   }
 
   pendingRemoveMember?.let { member ->
+    val eligibleMergeTargets =
+      data.members.filter { target ->
+        target.id != member.id && !target.isRemoved &&
+          (member.linkedUid.isBlank() || target.linkedUid.isBlank() || target.linkedUid == member.linkedUid)
+      }
     AlertDialog(
       onDismissRequest = { pendingRemoveMember = null },
       title = { Text("Manage ${member.name}") },
       text = {
-        Text(
-          if (member.isRemoved) {
-            "${member.name} has already lost access. Their history is still saved. You can permanently delete their linked history and member profile."
-          } else {
-            "Choose whether to remove access but keep the history, or permanently delete this member and their linked history."
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+          Text(
+            if (member.isRemoved) {
+              "${member.name} has already lost access. Their history is still saved. You can permanently delete their linked history and member profile."
+            } else {
+              "Choose whether to remove access while keeping history, merge into a canonical profile, or permanently delete this member."
+            }
+          )
+          if (!member.isRemoved && eligibleMergeTargets.isNotEmpty()) {
+            OutlinedButton(
+              onClick = {
+                pendingManualMergeSource = member
+                pendingRemoveMember = null
+              },
+              modifier = Modifier.fillMaxWidth().testTag("choose_merge_member_button"),
+            ) {
+              Text("Merge into another profile")
+            }
           }
-        )
+        }
       },
       confirmButton = {
         Button(
@@ -659,6 +736,108 @@ fun LedgerScreen(
       },
       dismissButton = {
         TextButton(onClick = { pendingDeleteMember = null }) { Text("Cancel") }
+      },
+    )
+  }
+
+  pendingManualMergeSource?.let { sourceDup ->
+    val targets =
+      data.members.filter { target ->
+        target.id != sourceDup.id && !target.isRemoved &&
+          (sourceDup.linkedUid.isBlank() || target.linkedUid.isBlank() || target.linkedUid == sourceDup.linkedUid)
+      }
+    var selectedTarget by remember(sourceDup.id) { mutableStateOf(targets.firstOrNull()) }
+    AlertDialog(
+      onDismissRequest = { pendingManualMergeSource = null },
+      modifier = Modifier.testTag("merge_member_picker_dialog"),
+      title = { Text("Merge \"${sourceDup.name}\" into...") },
+      text = {
+        Column(
+          modifier = Modifier.verticalScroll(rememberScrollState()),
+          verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          Text(
+            "Select the canonical profile that should keep all meals, expenses, contributions, and settlements:",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+          targets.forEach { target ->
+            Row(
+              modifier =
+                Modifier.fillMaxWidth()
+                  .clickable { selectedTarget = target }
+                  .padding(vertical = 4.dp)
+                  .testTag("merge_target_${target.id}"),
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              RadioButton(
+                selected = selectedTarget?.id == target.id,
+                onClick = { selectedTarget = target },
+              )
+              Spacer(modifier = Modifier.width(6.dp))
+              Column {
+                Text(target.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                Text(
+                  text = if (target.linkedUid.isNotBlank()) "Account linked" else "Managed offline",
+                  style = MaterialTheme.typography.labelSmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+              }
+            }
+          }
+        }
+      },
+      confirmButton = {
+        Button(
+          onClick = {
+            selectedTarget?.let { target ->
+              pendingMergePair =
+                DuplicateMemberCandidate(
+                  canonical = target,
+                  duplicate = sourceDup,
+                  reason = "Manual duplicate merge",
+                )
+            }
+            pendingManualMergeSource = null
+          },
+          enabled = selectedTarget != null,
+          modifier = Modifier.testTag("next_confirm_merge_button"),
+        ) {
+          Text("Continue")
+        }
+      },
+      dismissButton = {
+        TextButton(onClick = { pendingManualMergeSource = null }) { Text("Cancel") }
+      },
+    )
+  }
+
+  pendingMergePair?.let { pair ->
+    val dupMealsCount = data.allGroupMeals.count { it.memberId == pair.duplicate.id && it.totalMeals() > 0.0001 }
+    val dupTxCount = data.allGroupTransactions.count { it.paidByMemberId == pair.duplicate.id }
+    AlertDialog(
+      onDismissRequest = { pendingMergePair = null },
+      modifier = Modifier.testTag("merge_member_confirm_dialog"),
+      title = { Text("Merge Duplicate Profile?") },
+      text = {
+        Text(
+          "Move $dupMealsCount meal day(s) and $dupTxCount expense/contribution entry(ies) from \"${pair.duplicate.name}\" to \"${pair.canonical.name}\". " +
+            "Totals are verified to match before/after across all cycles before retiring \"${pair.duplicate.name}\". Financial records are never deleted."
+        )
+      },
+      confirmButton = {
+        Button(
+          onClick = {
+            onMergeDuplicateMember(pair.canonical, pair.duplicate)
+            pendingMergePair = null
+          },
+          modifier = Modifier.testTag("confirm_merge_member_button"),
+        ) {
+          Text("Merge Safely")
+        }
+      },
+      dismissButton = {
+        TextButton(onClick = { pendingMergePair = null }) { Text("Cancel") }
       },
     )
   }

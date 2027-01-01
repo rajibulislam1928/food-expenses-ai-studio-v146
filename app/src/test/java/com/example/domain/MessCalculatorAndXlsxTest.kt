@@ -725,4 +725,86 @@ class MessCalculatorAndXlsxTest {
     )
     assertEquals("Date #999999999999", MessCalculator.formatEpochDay(999_999_999_999L))
   }
+
+  @Test
+  fun `xlsx workbook exports memberId and linkedUid and matches renamed member without duplication`() {
+    val today = LocalDate.of(2026, 12, 10).toEpochDay()
+    val group = MessGroup(id = "g1", name = "Identity Mess", currencySymbol = "৳")
+    val cycle =
+      MessCycle(
+        id = "c1",
+        groupId = "g1",
+        label = "Dec 2026",
+        startDateEpochDay = today,
+        endDateEpochDay = today + 20,
+        status = CycleStatus.ACTIVE.name,
+      )
+    val aliceRenamed =
+      MessMember(
+        id = "m_alice_stable",
+        groupId = "g1",
+        name = "Alice New Name",
+        linkedUid = "uid_alice",
+        role = MemberRole.MANAGER.name,
+        isActive = true,
+      )
+    val bob =
+      MessMember(
+        id = "m_bob_stable",
+        groupId = "g1",
+        name = "Bob",
+        linkedUid = "uid_bob",
+        role = MemberRole.MEMBER.name,
+        isActive = true,
+      )
+    val members = listOf(aliceRenamed, bob)
+    val meals =
+      listOf(
+        MealEntry(
+          id = "c1_${today}_m_alice_stable",
+          groupId = "g1",
+          cycleId = "c1",
+          memberId = aliceRenamed.id,
+          dateEpochDay = today,
+          lunch = 2.0,
+          dinner = 1.0,
+          guestMeals = 1.0,
+        )
+      )
+    val txs =
+      listOf(
+        MessTransaction(
+          id = "tx_1",
+          groupId = "g1",
+          cycleId = "c1",
+          type = TransactionType.BAZAAR.name,
+          title = "Rice",
+          amount = 600.0,
+          paidByMemberId = aliceRenamed.id,
+          dateEpochDay = today,
+        )
+      )
+    val summary = MessCalculator.computeCycleSummary(members, meals, txs)
+    val out = ByteArrayOutputStream()
+    XlsxCodec.writeWorkbook(out, group, cycle, summary, members, meals, txs)
+
+    val parsed = XlsxCodec.readWorkbook(ByteArrayInputStream(out.toByteArray()))
+    val parsedAlice = parsed.members.first { it.memberId == aliceRenamed.id }
+    assertEquals("Alice New Name", parsedAlice.name)
+    assertEquals("uid_alice", parsedAlice.linkedUid)
+    assertEquals(aliceRenamed.id, parsed.meals.single().memberId)
+    assertEquals(aliceRenamed.id, parsed.transactions.single().paidByMemberId)
+
+    // Settlement transfers and reminders also resolve by memberId reliably.
+    assertEquals(bob.id, summary.settlementTransfers.single().fromMemberId)
+    assertEquals(aliceRenamed.id, summary.settlementTransfers.single().toRecipientId)
+    val reminder =
+      ReminderMessageBuilder.buildMessage(
+        standing = summary.standings.first { it.member.id == bob.id },
+        group = group,
+        cycle = cycle,
+        settlementTransfers = summary.settlementTransfers,
+      )
+    assertTrue(reminder.contains("to Alice New Name."))
+  }
 }

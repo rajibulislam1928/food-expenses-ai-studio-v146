@@ -543,7 +543,15 @@ class OfflineOnlineSyncViewModelTest {
       groupId: String?,
       member: MessMember?,
       newName: String,
+      expectedUid: String?,
+      serverTimeoutMs: Long,
     ): Result<Unit> = Result.success(Unit)
+
+    override suspend fun mergeDuplicateMembers(
+      group: MessGroup,
+      canonicalMemberId: String,
+      duplicateMemberId: String,
+    ): Result<Int> = Result.success(0)
 
     override suspend fun updateMyMemberPhoto(
       groupId: String,

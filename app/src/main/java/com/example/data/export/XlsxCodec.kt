@@ -18,12 +18,21 @@ import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 import org.xmlpull.v1.XmlPullParser
 
+data class ImportedMemberRow(
+  val memberId: String = "",
+  val name: String,
+  val role: String = "MEMBER",
+  val isActive: Boolean = true,
+  val linkedUid: String = "",
+)
+
 data class ImportedMealRow(
   val memberName: String,
   val dateEpochDay: Long,
   val lunch: Double,
   val dinner: Double,
   val guestMeals: Double,
+  val memberId: String = "",
 )
 
 data class ImportedTransactionRow(
@@ -33,12 +42,14 @@ data class ImportedTransactionRow(
   val amount: Double,
   val payerName: String,
   val dateEpochDay: Long,
+  val paidByMemberId: String = "",
 )
 
 data class ImportedWorkbookData(
   val memberNames: List<String>,
   val meals: List<ImportedMealRow>,
   val transactions: List<ImportedTransactionRow>,
+  val members: List<ImportedMemberRow> = emptyList(),
 )
 
 /**
@@ -143,15 +154,16 @@ object XlsxCodec {
     }
 
     val memberRows = buildList<List<Any>> {
-      add(listOf("Name", "Role", "Active"))
+      add(listOf("Name", "Role", "Active", "Member ID", "Linked UID"))
       members.forEach { m ->
-        add(listOf(m.name, m.role, if (m.isActive) "YES" else "NO"))
+        add(listOf(m.name, m.role, if (m.isActive) "YES" else "NO", m.id, m.linkedUid))
       }
     }
 
     val mealRows = buildList<List<Any>> {
-      add(listOf("Date", "Member", "Lunch", "Dinner", "Guest Meals", "Total Meals"))
+      add(listOf("Date", "Member", "Lunch", "Dinner", "Guest Meals", "Total Meals", "Member ID"))
       mealEntries
+        .filterNot { entry -> entry.totalMeals() == 0.0 && memberById[entry.memberId] == null }
         .sortedWith(compareByDescending<MealEntry> { it.dateEpochDay }.thenBy { memberById[it.memberId]?.name ?: "" })
         .forEach { entry ->
           val memberName = memberById[entry.memberId]?.name ?: "Unknown"
@@ -163,13 +175,14 @@ object XlsxCodec {
               entry.dinner,
               entry.guestMeals,
               entry.totalMeals(),
+              entry.memberId,
             )
           )
         }
     }
 
     val txRows = buildList<List<Any>> {
-      add(listOf("Date", "Type", "Title", "Amount", "Paid By", "Notes"))
+      add(listOf("Date", "Type", "Title", "Amount", "Paid By", "Notes", "Paid By Member ID"))
       transactions
         .sortedByDescending { it.dateEpochDay }
         .forEach { tx ->
@@ -187,6 +200,7 @@ object XlsxCodec {
               tx.amount,
               payerName,
               tx.notes,
+              tx.paidByMemberId,
             )
           )
         }
@@ -304,28 +318,87 @@ object XlsxCodec {
       }
     }
 
+    fun headerCol(header: List<String>?, fallback: Int, vararg names: String): Int {
+      if (header == null) return fallback
+      val idx = header.indexOfFirst { cell ->
+        val clean = cell.trim()
+        names.any { alias -> clean.equals(alias, ignoreCase = true) }
+      }
+      return if (idx >= 0) idx else fallback
+    }
+
+    val importedMembersByKey = linkedMapOf<String, ImportedMemberRow>()
     val memberNames = linkedSetOf<String>()
-    parsedSheets["members"]?.drop(1)?.forEach { row ->
-      val name = row.getOrNull(0)?.trim().orEmpty()
-      if (name.isNotBlank()) memberNames.add(name)
+    fun recordImportedMember(
+      memberId: String,
+      name: String,
+      role: String = "MEMBER",
+      isActive: Boolean = true,
+      linkedUid: String = "",
+    ) {
+      val cleanId = memberId.trim()
+      val cleanName = name.trim()
+      val cleanUid = linkedUid.trim()
+      if (cleanName.isNotBlank()) memberNames.add(cleanName)
+      if (cleanId.isBlank() && cleanName.isBlank()) return
+      val key =
+        when {
+          cleanId.isNotBlank() -> "id:$cleanId"
+          cleanUid.isNotBlank() -> "uid:$cleanUid"
+          else -> "name:${cleanName.lowercase()}"
+        }
+      if (!importedMembersByKey.containsKey(key)) {
+        importedMembersByKey[key] =
+          ImportedMemberRow(
+            memberId = cleanId,
+            name = cleanName.ifBlank { cleanId },
+            role = role.ifBlank { "MEMBER" },
+            isActive = isActive,
+            linkedUid = cleanUid,
+          )
+      }
+    }
+
+    val memberSheetRows = parsedSheets["members"].orEmpty()
+    val memberHeader = memberSheetRows.firstOrNull()
+    val mNameCol = headerCol(memberHeader, 0, "Name")
+    val mRoleCol = headerCol(memberHeader, 1, "Role")
+    val mActiveCol = headerCol(memberHeader, 2, "Active")
+    val mIdCol = headerCol(memberHeader, -1, "Member ID", "MemberId")
+    val mUidCol = headerCol(memberHeader, -1, "Linked UID", "LinkedUid")
+    memberSheetRows.drop(1).forEach { row ->
+      val name = row.getOrNull(mNameCol)?.trim().orEmpty()
+      val role = row.getOrNull(mRoleCol)?.trim().orEmpty().ifBlank { "MEMBER" }
+      val activeRaw = row.getOrNull(mActiveCol)?.trim().orEmpty()
+      val isActive = !activeRaw.equals("NO", ignoreCase = true) && !activeRaw.equals("FALSE", ignoreCase = true)
+      val memberId = if (mIdCol >= 0) row.getOrNull(mIdCol)?.trim().orEmpty() else ""
+      val linkedUid = if (mUidCol >= 0) row.getOrNull(mUidCol)?.trim().orEmpty() else ""
+      recordImportedMember(memberId, name, role, isActive, linkedUid)
     }
 
     val meals = mutableListOf<ImportedMealRow>()
     val mealSheetRows = parsedSheets["meals"].orEmpty()
+    val mealHeader = mealSheetRows.firstOrNull()
     val hasLegacyBreakfastCol =
-      mealSheetRows.firstOrNull()?.any { it.equals("Breakfast", ignoreCase = true) } == true
-    val lunchCol = if (hasLegacyBreakfastCol) 3 else 2
-    val dinnerCol = if (hasLegacyBreakfastCol) 4 else 3
-    val guestCol = if (hasLegacyBreakfastCol) 5 else 4
+      mealHeader?.any { it.equals("Breakfast", ignoreCase = true) } == true
+    val mealDateCol = headerCol(mealHeader, 0, "Date")
+    val mealMemberCol = headerCol(mealHeader, 1, "Member")
+    val lunchCol = headerCol(mealHeader, if (hasLegacyBreakfastCol) 3 else 2, "Lunch")
+    val dinnerCol = headerCol(mealHeader, if (hasLegacyBreakfastCol) 4 else 3, "Dinner")
+    val guestCol = headerCol(mealHeader, if (hasLegacyBreakfastCol) 5 else 4, "Guest Meals", "Guest")
+    val mealMemberIdCol = headerCol(mealHeader, -1, "Member ID", "MemberId")
     mealSheetRows.drop(1).forEach { row ->
-      val dateStr = row.getOrNull(0)?.trim().orEmpty()
-      val memberName = row.getOrNull(1)?.trim().orEmpty()
-      if (dateStr.isNotBlank() && memberName.isNotBlank()) {
+      val dateStr = row.getOrNull(mealDateCol)?.trim().orEmpty()
+      val memberName = row.getOrNull(mealMemberCol)?.trim().orEmpty()
+      val memberId = if (mealMemberIdCol >= 0) row.getOrNull(mealMemberIdCol)?.trim().orEmpty() else ""
+      if (dateStr.isNotBlank() && (memberId.isNotBlank() || memberName.isNotBlank())) {
         val epochDay = parseEpochDay(dateStr)
         val lunch = row.getOrNull(lunchCol)?.toDoubleOrNull() ?: 0.0
         val dinner = row.getOrNull(dinnerCol)?.toDoubleOrNull() ?: 0.0
         val guest = row.getOrNull(guestCol)?.toDoubleOrNull() ?: 0.0
-        memberNames.add(memberName)
+        if (memberId.isBlank() || memberName != "Unknown") {
+          recordImportedMember(memberId = memberId, name = memberName)
+        }
         meals.add(
           ImportedMealRow(
             memberName = memberName,
@@ -333,25 +406,39 @@ object XlsxCodec {
             lunch = lunch.coerceIn(0.0, 20.0),
             dinner = dinner.coerceIn(0.0, 20.0),
             guestMeals = guest.coerceIn(0.0, 50.0),
+            memberId = memberId,
           )
         )
       }
     }
 
     val transactions = mutableListOf<ImportedTransactionRow>()
-    parsedSheets["transactions"]?.drop(1)?.forEach { row ->
-      val dateStr = row.getOrNull(0)?.trim().orEmpty()
-      val rawType = row.getOrNull(1)?.trim()?.uppercase().orEmpty()
-      val title = row.getOrNull(2)?.trim().orEmpty()
-      val amount = row.getOrNull(3)?.toDoubleOrNull() ?: 0.0
-      val payerName = row.getOrNull(4)?.trim().orEmpty()
-      val notes = row.getOrNull(5)?.trim().orEmpty()
+    val txSheetRows = parsedSheets["transactions"].orEmpty()
+    val txHeader = txSheetRows.firstOrNull()
+    val txDateCol = headerCol(txHeader, 0, "Date")
+    val txTypeCol = headerCol(txHeader, 1, "Type")
+    val txTitleCol = headerCol(txHeader, 2, "Title")
+    val txAmountCol = headerCol(txHeader, 3, "Amount")
+    val txPayerCol = headerCol(txHeader, 4, "Paid By")
+    val txNotesCol = headerCol(txHeader, 5, "Notes")
+    val txPayerIdCol = headerCol(txHeader, -1, "Paid By Member ID", "PaidByMemberId")
+    txSheetRows.drop(1).forEach { row ->
+      val dateStr = row.getOrNull(txDateCol)?.trim().orEmpty()
+      val rawType = row.getOrNull(txTypeCol)?.trim()?.uppercase().orEmpty()
+      val title = row.getOrNull(txTitleCol)?.trim().orEmpty()
+      val amount = row.getOrNull(txAmountCol)?.toDoubleOrNull() ?: 0.0
+      val payerName = row.getOrNull(txPayerCol)?.trim().orEmpty()
+      val notes = row.getOrNull(txNotesCol)?.trim().orEmpty()
+      val payerId = if (txPayerIdCol >= 0) row.getOrNull(txPayerIdCol)?.trim().orEmpty() else ""
       if (title.isNotBlank() && amount > 0.0) {
         val normalizedType =
           TransactionType.entries.firstOrNull { it.name == rawType }?.name
             ?: TransactionType.BAZAAR.name
-        if (payerName.isNotBlank() && !payerName.equals("Mess Pool", ignoreCase = true)) {
-          memberNames.add(payerName)
+        val isPool =
+          payerId == MessTransaction.POOL_PAYER_ID ||
+            (payerId.isBlank() && (payerName.isBlank() || payerName.equals("Mess Pool", ignoreCase = true)))
+        if (!isPool) {
+          recordImportedMember(memberId = payerId, name = payerName)
         }
         transactions.add(
           ImportedTransactionRow(
@@ -361,6 +448,7 @@ object XlsxCodec {
             amount = amount,
             payerName = payerName,
             dateEpochDay = parseEpochDay(dateStr),
+            paidByMemberId = payerId,
           )
         )
       }
@@ -370,6 +458,7 @@ object XlsxCodec {
       memberNames = memberNames.toList(),
       meals = meals,
       transactions = transactions,
+      members = importedMembersByKey.values.toList(),
     )
   }
 

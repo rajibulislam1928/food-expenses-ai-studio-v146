@@ -27,7 +27,13 @@ object ReminderMessageBuilder {
     val cycleLabel = cycle?.label ?: "Current Cycle"
 
     val memberTransfers =
-      settlementTransfers.filter { it.fromMemberName.equals(memberName, ignoreCase = true) }
+      settlementTransfers.filter { transfer ->
+        if (transfer.fromMemberId.isNotBlank()) {
+          transfer.fromMemberId == standing.member.id
+        } else {
+          transfer.fromMemberName.equals(memberName, ignoreCase = true)
+        }
+      }
 
     val paymentLine =
       if (memberTransfers.isNotEmpty()) {

@@ -43,6 +43,7 @@ import com.example.data.sync.AddTransactionOp
 import com.example.data.sync.InMemoryPendingSyncPersistence
 import com.example.data.sync.PendingSyncOp
 import com.example.data.sync.PendingSyncStore
+import com.example.data.sync.RenameMemberOp
 import com.example.data.sync.SharedPrefsPendingSyncPersistence
 import com.example.data.sync.SyncOperationStatus
 import com.example.data.sync.UpsertMealOp
@@ -50,6 +51,7 @@ import com.example.data.unwrapFirestoreException
 import com.example.domain.BulkBazaarItem
 import com.example.domain.CycleDatePolicy
 import com.example.domain.CycleSummary
+import com.example.domain.MemberDuplicatePolicy
 import com.example.domain.MemberStanding
 import com.example.domain.MessCalculator
 import com.example.notifications.AppVisibilityTracker
@@ -389,14 +391,12 @@ class MessViewModel(
                 transactions = cycleTransactions,
               )
 
+            val canonicalLinked =
+              MemberDuplicatePolicy.resolveCanonicalLinkedMember(members, currentUserId)
             val myStanding =
-              summary.standings.firstOrNull { it.member.linkedUid == currentUserId }
-                ?: if (!currentUserId.isNullOrBlank() && !profile?.displayName.isNullOrBlank()) {
-                  summary.standings.firstOrNull {
-                    it.member.linkedUid.isNullOrBlank() &&
-                      it.member.name.trim().equals(profile.displayName.trim(), ignoreCase = true)
-                  }
-                } else null
+              canonicalLinked?.let { linked ->
+                summary.standings.firstOrNull { it.member.id == linked.id }
+              }
 
             MessDashboardData(
               currentUserId = currentUserId,
@@ -522,7 +522,8 @@ class MessViewModel(
       uid = currentUserId,
       members = members,
       currentUserId = currentUserId,
-      currentUserDisplayName = userDisplayName,
+      currentUserDisplayName =
+        _liveUserProfile.value?.displayName?.takeIf { it.isNotBlank() } ?: userDisplayName,
     )
 
   fun openActivitySheet() {
@@ -665,6 +666,36 @@ class MessViewModel(
         var firstRemainingError: String? = null
 
         for (op in queuedOps) {
+          if (op is RenameMemberOp) {
+            pendingStore.updateStatus(op.operationId, SyncOperationStatus.SYNCING, null)
+            val latestMember =
+              op.memberId.takeIf { it.isNotBlank() }?.let { id ->
+                (uiState.value as? MessUiState.Ready)?.data?.members?.firstOrNull { it.id == id }
+                  ?: MessMember(id = id, groupId = op.groupId, linkedUid = op.linkedUid)
+              }
+            repository
+              .updateMyProfileName(
+                groupId = op.groupId.ifBlank { null },
+                member = latestMember,
+                newName = op.newName,
+                expectedUid = currentUserId,
+              )
+              .onSuccess {
+                pendingStore.removeIfMatching(op.operationId)
+                syncedCount++
+              }
+              .onFailure { err ->
+                if (err is CancellationException && !err.isRetryableSyncFailure()) throw err
+                val detail = formatFirestoreActionError(err, "Sync member name")
+                val status =
+                  if (err.isRetryableSyncFailure()) SyncOperationStatus.PENDING
+                  else SyncOperationStatus.FAILED
+                pendingStore.updateStatus(op.operationId, status, detail)
+                if (firstRemainingError == null) firstRemainingError = detail
+              }
+            continue
+          }
+
           val targetGroup = serverGroupsById[op.groupId] ?: knownGroups[op.groupId]
           if (targetGroup == null) {
             val missingErr = "Group ${op.groupId} is no longer accessible for this account."
@@ -730,6 +761,7 @@ class MessViewModel(
                     checkIfAlreadyExists = true,
                   )
                   .map { Unit }
+              is RenameMemberOp -> Result.success(Unit)
             }
 
           opResult
@@ -920,28 +952,91 @@ class MessViewModel(
   }
 
   fun updateMyProfileName(newName: String) {
+    if (currentUserId.isBlank()) {
+      _snackbarMessage.value = "Unauthenticated: sign in before renaming your profile."
+      return
+    }
     val cleanName = MessInputValidator.sanitizeSingleLine(newName, 60)
     if (cleanName.isEmpty()) {
       _snackbarMessage.value = "Member name cannot be empty."
       return
     }
     val readyData = (uiState.value as? MessUiState.Ready)?.data
-    val member = readyData?.members?.firstOrNull { it.linkedUid == currentUserId && !it.isRemoved }
+    val member =
+      readyData?.let {
+        MemberDuplicatePolicy.resolveCanonicalLinkedMember(it.members, currentUserId)
+      }
+    val op =
+      RenameMemberOp(
+        groupId = readyData?.activeGroup?.id.orEmpty(),
+        memberId = member?.id.orEmpty(),
+        linkedUid = currentUserId,
+        newName = cleanName,
+      )
+    pendingStore.enqueueRename(op)
+
+    if (!connectivityProvider.isOnlineNow()) {
+      val offlineReason = "Offline — rename to \"$cleanName\" queued for sync. Waiting for cloud confirmation."
+      pendingStore.updateStatus(op.operationId, SyncOperationStatus.PENDING, offlineReason)
+      _snackbarMessage.value = offlineReason
+      return
+    }
+
     viewModelScope.launch {
       _isBusy.value = true
-      repository
-        .updateMyProfileName(readyData?.activeGroup?.id, member, cleanName)
-        .onSuccess {
-          val currentProfile = _liveUserProfile.value
-          if (currentProfile != null) {
-            _liveUserProfile.value = currentProfile.copy(displayName = cleanName)
+      try {
+        repository
+          .updateMyProfileName(
+            groupId = readyData?.activeGroup?.id,
+            member = member,
+            newName = cleanName,
+            expectedUid = currentUserId,
+          )
+          .onSuccess {
+            pendingStore.removeIfMatching(op.operationId)
+            repository.syncFromServer(readyData?.activeGroup?.id, expectedUid = currentUserId)
+            manualRefreshTrigger.value += 1
+            _lastSyncedMillis.value = System.currentTimeMillis()
+            _snackbarMessage.value = "Name updated to $cleanName"
           }
-          _snackbarMessage.value = "Name updated to $cleanName"
-        }
-        .onFailure { error ->
-          _snackbarMessage.value = error.localizedMessage ?: "Could not save member name."
-        }
-      _isBusy.value = false
+          .onFailure { error ->
+            val detail = formatFirestoreActionError(error, "Save member name")
+            val status =
+              if (error.isRetryableSyncFailure()) SyncOperationStatus.PENDING
+              else SyncOperationStatus.FAILED
+            pendingStore.updateStatus(op.operationId, status, detail)
+            _snackbarMessage.value = detail
+          }
+      } finally {
+        _isBusy.value = false
+      }
+    }
+  }
+
+  fun mergeDuplicateMembers(canonicalMember: MessMember, duplicateMember: MessMember) {
+    val data = (uiState.value as? MessUiState.Ready)?.data ?: return
+    if (!isCurrentUserManager(data)) {
+      _snackbarMessage.value = "Only the group manager can merge duplicate member profiles."
+      return
+    }
+    viewModelScope.launch {
+      _isBusy.value = true
+      try {
+        repository
+          .mergeDuplicateMembers(data.activeGroup, canonicalMember.id, duplicateMember.id)
+          .onSuccess { movedCount ->
+            repository.syncFromServer(data.activeGroup.id, expectedUid = currentUserId)
+            manualRefreshTrigger.value += 1
+            _lastSyncedMillis.value = System.currentTimeMillis()
+            _snackbarMessage.value =
+              "Merged \"${duplicateMember.name}\" into \"${canonicalMember.name}\" ($movedCount record(s) verified)."
+          }
+          .onFailure { err ->
+            _snackbarMessage.value = formatFirestoreActionError(err, "Merge duplicate members")
+          }
+      } finally {
+        _isBusy.value = false
+      }
     }
   }
 

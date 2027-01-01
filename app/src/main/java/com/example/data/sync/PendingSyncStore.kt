@@ -98,6 +98,21 @@ data class AddBulkBazaarOp(
     copy(status = status, lastError = lastError)
 }
 
+data class RenameMemberOp(
+  override val operationId: String = newOperationId(),
+  override val groupId: String,
+  val memberId: String,
+  val linkedUid: String,
+  val newName: String,
+  override val cycleId: String = "",
+  override val createdAtMillis: Long = System.currentTimeMillis(),
+  override val status: SyncOperationStatus = SyncOperationStatus.PENDING,
+  override val lastError: String? = null,
+) : PendingSyncOp {
+  override fun withStatus(status: SyncOperationStatus, lastError: String?): PendingSyncOp =
+    copy(status = status, lastError = lastError)
+}
+
 fun newOperationId(): String = UUID.randomUUID().toString().replace("-", "").take(20)
 
 interface PendingSyncPersistence {
@@ -201,6 +216,12 @@ class SharedPrefsPendingSyncPersistence(
             }
             obj.put("items", itemsArr)
           }
+          is RenameMemberOp -> {
+            obj.put("kind", "RENAME_MEMBER")
+            obj.put("memberId", op.memberId)
+            obj.put("linkedUid", op.linkedUid)
+            obj.put("newName", op.newName)
+          }
         }
         arr.put(obj)
       }
@@ -214,8 +235,9 @@ class SharedPrefsPendingSyncPersistence(
           val obj = arr.optJSONObject(i) ?: continue
           val kind = obj.optString("kind")
           val opId = obj.optString("operationId").takeIf { it.isNotBlank() } ?: continue
-          val groupId = obj.optString("groupId").takeIf { it.isNotBlank() } ?: continue
-          val cycleId = obj.optString("cycleId").takeIf { it.isNotBlank() } ?: continue
+          val groupId = obj.optString("groupId").orEmpty()
+          val cycleId = obj.optString("cycleId").orEmpty()
+          if (kind != "RENAME_MEMBER" && (groupId.isBlank() || cycleId.isBlank())) continue
           val createdAt = obj.optLong("createdAtMillis", 0L)
           val rawStatus = obj.optString("status")
           val status =
@@ -296,6 +318,22 @@ class SharedPrefsPendingSyncPersistence(
                 )
               }
             }
+            "RENAME_MEMBER" -> {
+              val newName = obj.optString("newName").takeIf { it.isNotBlank() } ?: continue
+              add(
+                RenameMemberOp(
+                  operationId = opId,
+                  groupId = groupId,
+                  memberId = obj.optString("memberId"),
+                  linkedUid = obj.optString("linkedUid"),
+                  newName = newName,
+                  cycleId = cycleId,
+                  createdAtMillis = createdAt,
+                  status = status,
+                  lastError = lastError,
+                )
+              )
+            }
           }
         }
       }
@@ -336,6 +374,19 @@ class PendingSyncStore(
   fun enqueueBulkBazaar(op: AddBulkBazaarOp) {
     synchronized(lock) {
       commitLocked(_ops.value + op)
+    }
+  }
+
+  fun enqueueRename(op: RenameMemberOp) {
+    synchronized(lock) {
+      val updated =
+        _ops.value.filterNot { existing ->
+          existing is RenameMemberOp &&
+            existing.groupId == op.groupId &&
+            (existing.memberId == op.memberId ||
+              (op.linkedUid.isNotBlank() && existing.linkedUid == op.linkedUid))
+        } + op
+      commitLocked(updated)
     }
   }
 

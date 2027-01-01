@@ -1132,6 +1132,243 @@ class MessRepositoryRuleTest : FirestoreEmulatorTestBase() {
     assertEquals(CycleStatus.CLOSED.name, firstCycleAfter.status)
   }
 
+  @Test
+  fun renameOnDeviceA_updatesDeviceBListenerInPlace_withMealsExpensesTotalsUnchanged() = runBlocking {
+    val suffix = UUID.randomUUID().toString().take(8)
+    val aliceEmail = "rename_sync_mgr_$suffix@test.com"
+    val bobEmail = "rename_sync_bob_$suffix@test.com"
+
+    val aliceUid = signInTestUser(aliceEmail)
+    val aliceRepo = MessRepository(firestore, auth)
+    aliceRepo.ensureUserProfile("Alice", aliceEmail).getOrThrow()
+    val groupId = withTimeout(DEFAULT_TIMEOUT_MS) {
+      aliceRepo.createMessGroup(
+        name = "Rename Totals Mess $suffix",
+        currencySymbol = "৳",
+        cycleMode = CycleMode.MONTHLY,
+        creatorMemberName = "Alice",
+      ).getOrThrow()
+    }
+    val groupRef = firestore.collection("messGroups").document(groupId)
+    val group = groupRef.get(Source.SERVER).await().toObject(MessGroup::class.java)!!
+
+    val bobUid = signInTestUser(bobEmail)
+    val bobRepo = MessRepository(firestore, auth)
+    bobRepo.ensureUserProfile("Bob", bobEmail).getOrThrow()
+    withTimeout(DEFAULT_TIMEOUT_MS) {
+      bobRepo.joinMessGroupByInviteCode(group.inviteCode, "Bob").getOrThrow()
+    }
+    val updatedGroup = groupRef.get(Source.SERVER).await().toObject(MessGroup::class.java)!!
+    val membersBefore = groupRef.collection("members").get(Source.SERVER).await().toObjects(MessMember::class.java)
+    val bobMember = membersBefore.single { it.linkedUid == bobUid }
+
+    val today = LocalDate.now().toEpochDay()
+    withTimeout(DEFAULT_TIMEOUT_MS) {
+      bobRepo.upsertMealEntry(updatedGroup, updatedGroup.activeCycleId, bobMember.id, today, 2.0, 2.0, 1.0, "Bob", "Bob").getOrThrow()
+      bobRepo.addTransaction(updatedGroup, updatedGroup.activeCycleId, TransactionType.BAZAAR, "Fish", "", 500.0, bobMember.id, today, "Bob", "Bob").getOrThrow()
+    }
+    val mealsBefore = groupRef.collection("mealEntries").get(Source.SERVER).await().toObjects(MealEntry::class.java)
+    val txsBefore = groupRef.collection("transactions").get(Source.SERVER).await().toObjects(MessTransaction::class.java)
+    val summaryBefore = MessCalculator.computeCycleSummary(membersBefore, mealsBefore, txsBefore)
+
+    // Device A (Bob) renames himself -> confirmed in Firestore by memberId/linkedUid
+    withTimeout(DEFAULT_TIMEOUT_MS) {
+      bobRepo.updateMyProfileName(groupId, bobMember, "Bobby Server Confirmed").getOrThrow()
+    }
+    val firstTs = groupRef.collection("members").document(bobMember.id).get(Source.SERVER).await().getTimestamp("updatedAt")!!.seconds
+
+    // Conflict scenario: second sync write later from another client stamps latest server timestamp on the same memberId
+    kotlinx.coroutines.delay(1100)
+    withTimeout(DEFAULT_TIMEOUT_MS) {
+      bobRepo.updateMyProfileName(groupId, bobMember, "Bobby Latest Server").getOrThrow()
+    }
+
+    // Device B (Alice) observes in-place member update on same memberId with identical meals/expenses/totals
+    signInTestUser(aliceEmail)
+    val membersOnAlice = withTimeout(FLOW_TIMEOUT_MS) {
+      aliceRepo.observeGroupMembers(groupId, aliceUid).first { list ->
+        list.any { it.id == bobMember.id && it.name == "Bobby Latest Server" }
+      }
+    }
+    assertEquals(2, membersOnAlice.size)
+    val renamedBob = membersOnAlice.single { it.id == bobMember.id }
+    assertTrue((renamedBob.updatedAt?.seconds ?: 0L) >= firstTs)
+
+    val summaryAfter = MessCalculator.computeCycleSummary(membersOnAlice, mealsBefore, txsBefore)
+    assertEquals(summaryBefore.totalMeals, summaryAfter.totalMeals, 0.001)
+    assertEquals(summaryBefore.totalBazaar, summaryAfter.totalBazaar, 0.001)
+    assertEquals(summaryBefore.mealRate, summaryAfter.mealRate, 0.001)
+    assertEquals(
+      summaryBefore.standings.first { it.member.id == bobMember.id }.netBalance,
+      summaryAfter.standings.first { it.member.id == bobMember.id }.netBalance,
+      0.001,
+    )
+    assertEquals("Bobby Latest Server", summaryAfter.guestMealRecords.single().memberName)
+  }
+
+  @Test
+  fun exportFromDeviceAWithNewName_importOnDeviceB_matchesByMemberId_updatesNameWithoutDuplicateAndPreservesTotals() = runBlocking {
+    val suffix = UUID.randomUUID().toString().take(8)
+    val aliceEmail = "export_id_mgr_$suffix@test.com"
+    val bobEmail = "export_id_bob_$suffix@test.com"
+
+    val aliceUid = signInTestUser(aliceEmail)
+    val aliceRepo = MessRepository(firestore, auth)
+    aliceRepo.ensureUserProfile("Alice", aliceEmail).getOrThrow()
+    val groupId = withTimeout(DEFAULT_TIMEOUT_MS) {
+      aliceRepo.createMessGroup("Export Identity $suffix", "৳", CycleMode.MONTHLY, "Alice").getOrThrow()
+    }
+    val groupRef = firestore.collection("messGroups").document(groupId)
+    val initGroup = groupRef.get(Source.SERVER).await().toObject(MessGroup::class.java)!!
+
+    val bobUid = signInTestUser(bobEmail)
+    val bobRepo = MessRepository(firestore, auth)
+    bobRepo.ensureUserProfile("Bob", bobEmail).getOrThrow()
+    withTimeout(DEFAULT_TIMEOUT_MS) {
+      bobRepo.joinMessGroupByInviteCode(initGroup.inviteCode, "Bob").getOrThrow()
+    }
+
+    val liveGroup = groupRef.get(Source.SERVER).await().toObject(MessGroup::class.java)!!
+    val liveMembers = groupRef.collection("members").get(Source.SERVER).await().toObjects(MessMember::class.java)
+    val bobMember = liveMembers.single { it.linkedUid == bobUid }
+
+    val today = LocalDate.now().toEpochDay()
+    val cycle = groupRef.collection("cycles").document(liveGroup.activeCycleId).get(Source.SERVER).await().toObject(MessCycle::class.java)!!
+
+    // Phone A: Bob renames himself to "Bobby Exported", logs meal + bazaar expense, and exports .xlsx
+    withTimeout(DEFAULT_TIMEOUT_MS) {
+      bobRepo.updateMyProfileName(groupId, bobMember, "Bobby Exported").getOrThrow()
+    }
+    val membersPhoneA = groupRef.collection("members").get(Source.SERVER).await().toObjects(MessMember::class.java)
+    val mealsPhoneA = listOf(MealEntry(id = "${cycle.id}_${today}_${bobMember.id}", groupId = groupId, cycleId = cycle.id, memberUids = liveGroup.memberUids, memberId = bobMember.id, dateEpochDay = today, lunch = 1.0, dinner = 1.0, guestMeals = 2.0, updatedByUid = bobUid))
+    val txsPhoneA = listOf(MessTransaction(id = "tx_exp_1", groupId = groupId, cycleId = cycle.id, memberUids = liveGroup.memberUids, type = TransactionType.BAZAAR.name, title = "Veggies", amount = 800.0, paidByMemberId = bobMember.id, dateEpochDay = today, createdByUid = bobUid))
+    val out = ByteArrayOutputStream()
+    XlsxCodec.writeWorkbook(out, liveGroup, cycle, MessCalculator.computeCycleSummary(membersPhoneA, mealsPhoneA, txsPhoneA), membersPhoneA, mealsPhoneA, txsPhoneA)
+    val imported = XlsxCodec.readWorkbook(ByteArrayInputStream(out.toByteArray()))
+
+    // Simulate Phone B still holding stale old name "Bob Old" under the same memberId before import!
+    signInTestUser(aliceEmail)
+    groupRef.collection("members").document(bobMember.id).update("name", "Bob Old", "updatedAt", com.google.firebase.firestore.FieldValue.serverTimestamp()).await()
+
+    val (mealCount, txCount) = withTimeout(10_000L) {
+      aliceRepo.importWorkbookIntoCycle(liveGroup, cycle.id, emptyList(), imported).getOrThrow()
+    }
+    assertEquals(1, mealCount)
+    assertEquals(1, txCount)
+
+    val membersAfterImport = groupRef.collection("members").get(Source.SERVER).await().toObjects(MessMember::class.java)
+    // Still only 2 member profiles (no duplicate profile created for "Bobby Exported"!)
+    assertEquals(2, membersAfterImport.size)
+    assertEquals("Bobby Exported", membersAfterImport.single { it.id == bobMember.id }.name)
+
+    val importedMeals = groupRef.collection("mealEntries").get(Source.SERVER).await().toObjects(MealEntry::class.java)
+    val importedTxs = groupRef.collection("transactions").get(Source.SERVER).await().toObjects(MessTransaction::class.java)
+    assertEquals(bobMember.id, importedMeals.single().memberId)
+    assertEquals(4.0, importedMeals.single().totalMeals(), 0.001)
+    assertEquals(bobMember.id, importedTxs.single().paidByMemberId)
+    assertEquals(800.0, importedTxs.single().amount, 0.001)
+  }
+
+  @Test
+  fun mergeDuplicateMembers_remapsMealsExpensesContributions_verifiesExactBeforeAfterTotals_neverDeletesFinancialRecords() = runBlocking {
+    val suffix = UUID.randomUUID().toString().take(8)
+    val aliceEmail = "merge_mgr_$suffix@test.com"
+    val bobEmail = "merge_bob_$suffix@test.com"
+
+    val aliceUid = signInTestUser(aliceEmail)
+    val aliceRepo = MessRepository(firestore, auth)
+    aliceRepo.ensureUserProfile("Alice", aliceEmail).getOrThrow()
+    val groupId = withTimeout(DEFAULT_TIMEOUT_MS) {
+      aliceRepo.createMessGroup(
+        name = "Merge Test $suffix",
+        currencySymbol = "৳",
+        cycleMode = CycleMode.MONTHLY,
+        creatorMemberName = "Alice",
+        initialMemberNames = listOf("Bob Legacy"),
+      ).getOrThrow()
+    }
+    val groupRef = firestore.collection("messGroups").document(groupId)
+    val initGroup = groupRef.get(Source.SERVER).await().toObject(MessGroup::class.java)!!
+
+    // Bob joins with a different name so a second linked profile exists alongside "Bob Legacy"
+    val bobUid = signInTestUser(bobEmail)
+    val bobRepo = MessRepository(firestore, auth)
+    bobRepo.ensureUserProfile("Bobby Primary", bobEmail).getOrThrow()
+    withTimeout(DEFAULT_TIMEOUT_MS) {
+      bobRepo.joinMessGroupByInviteCode(initGroup.inviteCode, "Bobby Primary").getOrThrow()
+    }
+
+    signInTestUser(aliceEmail)
+    val liveGroup = groupRef.get(Source.SERVER).await().toObject(MessGroup::class.java)!!
+    val beforeMembers = groupRef.collection("members").get(Source.SERVER).await().toObjects(MessMember::class.java)
+    assertEquals(3, beforeMembers.size)
+    val aliceMember = beforeMembers.single { it.linkedUid == aliceUid }
+    val bobCanonical = beforeMembers.single { it.linkedUid == bobUid }
+    val bobDuplicate = beforeMembers.single { it.name == "Bob Legacy" }
+
+    val today = LocalDate.now().toEpochDay()
+    val cycleId = liveGroup.activeCycleId
+    // Create records on both Bobby Primary and Bob Legacy (including overlapping same-day meal + bazaar + deposit)
+    withTimeout(DEFAULT_TIMEOUT_MS) {
+      aliceRepo.upsertMealEntry(liveGroup, cycleId, aliceMember.id, today, 1.0, 1.0, 0.0, "Alice", "Alice").getOrThrow()
+      aliceRepo.upsertMealEntry(liveGroup, cycleId, bobCanonical.id, today, 1.0, 0.0, 0.0, "Bobby Primary", "Alice").getOrThrow()
+      aliceRepo.upsertMealEntry(liveGroup, cycleId, bobDuplicate.id, today, 0.0, 1.0, 2.0, "Bob Legacy", "Alice").getOrThrow()
+      aliceRepo.addTransaction(liveGroup, cycleId, TransactionType.BAZAAR, "Old Bazaar", "", 600.0, bobDuplicate.id, today, "Alice", "Bob Legacy").getOrThrow()
+      aliceRepo.addTransaction(liveGroup, cycleId, TransactionType.DEPOSIT, "Old Deposit", "", 200.0, bobDuplicate.id, today, "Alice", "Bob Legacy").getOrThrow()
+    }
+
+    val beforeCycles = groupRef.collection("cycles").get(Source.SERVER).await().toObjects(MessCycle::class.java)
+    val beforeMeals = groupRef.collection("mealEntries").get(Source.SERVER).await().toObjects(MealEntry::class.java)
+    val beforeTxs = groupRef.collection("transactions").get(Source.SERVER).await().toObjects(MessTransaction::class.java)
+    val summaryBefore = MessCalculator.computeCycleSummary(beforeMembers, beforeMeals, beforeTxs)
+
+    // Non-manager (Bob) must be denied from merging profiles
+    signInTestUser(bobEmail)
+    val unauthorizedMerge = bobRepo.mergeDuplicateMembers(liveGroup, bobCanonical.id, bobDuplicate.id)
+    assertTrue("Non-manager must not merge profiles", unauthorizedMerge.isFailure)
+
+    // Manager safely merges Bob Legacy -> Bobby Primary
+    signInTestUser(aliceEmail)
+    val remappedCount = withTimeout(10_000L) {
+      aliceRepo.mergeDuplicateMembers(liveGroup, bobCanonical.id, bobDuplicate.id).getOrThrow()
+    }
+    assertTrue(remappedCount >= 3)
+
+    val afterMembers = groupRef.collection("members").get(Source.SERVER).await().toObjects(MessMember::class.java)
+    val afterMeals = groupRef.collection("mealEntries").get(Source.SERVER).await().toObjects(MealEntry::class.java)
+    val afterTxs = groupRef.collection("transactions").get(Source.SERVER).await().toObjects(MessTransaction::class.java)
+
+    // Duplicate profile retired; ONLY 2 member docs remain
+    assertEquals(2, afterMembers.size)
+    assertTrue(afterMembers.none { it.id == bobDuplicate.id })
+
+    // Zero financial records deleted
+    assertEquals(beforeTxs.size, afterTxs.size)
+    assertTrue(afterMeals.size >= beforeMeals.size)
+    assertTrue(afterTxs.all { it.paidByMemberId != bobDuplicate.id })
+    assertEquals(0.0, afterMeals.filter { it.memberId == bobDuplicate.id }.sumOf { it.totalMeals() }, 0.001)
+
+    // Before/after totals match identically across cycles and standings
+    val verification =
+      com.example.domain.MemberDuplicatePolicy.verifyMergePreservesTotals(
+        cycles = beforeCycles,
+        beforeMembers = beforeMembers,
+        beforeMeals = beforeMeals,
+        beforeTxs = beforeTxs,
+        afterMembers = afterMembers,
+        afterMeals = afterMeals,
+        afterTxs = afterTxs,
+        canonicalId = bobCanonical.id,
+        duplicateId = bobDuplicate.id,
+      )
+    assertTrue(verification.mismatchReason.orEmpty(), verification.matches)
+    val summaryAfter = MessCalculator.computeCycleSummary(afterMembers, afterMeals, afterTxs)
+    assertEquals(summaryBefore.totalMeals, summaryAfter.totalMeals, 0.001)
+    assertEquals(summaryBefore.totalBazaar, summaryAfter.totalBazaar, 0.001)
+    assertEquals(summaryBefore.totalDeposits, summaryAfter.totalDeposits, 0.001)
+    assertEquals(summaryBefore.mealRate, summaryAfter.mealRate, 0.001)
+  }
+
   private companion object {
     const val DEFAULT_TIMEOUT_MS = 6000L
     const val FLOW_TIMEOUT_MS = 4000L

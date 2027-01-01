@@ -46,6 +46,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -60,6 +61,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.sync.RenameMemberOp
+import com.example.data.sync.SyncOperationStatus
 import com.example.ui.SyncStatusUi
 import com.example.ui.theme.LiquidGlassCard
 import com.example.ui.theme.LiquidGlassPill
@@ -97,6 +100,8 @@ fun ProfileScreen(
   onOpenReleasePage: (String) -> Unit,
   onSignOut: () -> Unit,
   syncStatus: SyncStatusUi = SyncStatusUi(),
+  pendingRenameOp: RenameMemberOp? = null,
+  onRetryPendingRename: () -> Unit = {},
 ) {
   BackHandler(onBack = onNavigateBack)
 
@@ -331,25 +336,95 @@ fun ProfileScreen(
                 fontWeight = FontWeight.SemiBold,
               )
             }
-            if (!hasUnsavedNameChanges && trimmedSaved.isNotEmpty()) {
-              LiquidGlassPill(
-                tint = positiveColor,
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                modifier = Modifier.testTag("profile_name_saved_badge"),
-              ) {
-                Icon(
-                  imageVector = Icons.Filled.CheckCircle,
-                  contentDescription = null,
+            when {
+              pendingRenameOp != null -> {
+                val isFailedRename = pendingRenameOp.status == SyncOperationStatus.FAILED
+                val badgeTint = if (isFailedRename) negativeColor else MaterialTheme.colorScheme.tertiary
+                val badgeLabel = if (isFailedRename) "Sync failed" else "Pending sync"
+                LiquidGlassPill(
+                  tint = badgeTint,
+                  contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                  modifier = Modifier.testTag("profile_name_pending_badge"),
+                ) {
+                  Icon(
+                    imageVector =
+                      if (isFailedRename) Icons.Filled.ErrorOutline else Icons.Filled.CloudSync,
+                    contentDescription = null,
+                    tint = badgeTint,
+                    modifier = Modifier.size(14.dp),
+                  )
+                  Spacer(modifier = Modifier.width(4.dp))
+                  Text(
+                    text = badgeLabel,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = badgeTint,
+                  )
+                }
+              }
+              !hasUnsavedNameChanges && trimmedSaved.isNotEmpty() -> {
+                LiquidGlassPill(
                   tint = positiveColor,
-                  modifier = Modifier.size(14.dp),
-                )
-                Spacer(modifier = Modifier.width(4.dp))
+                  contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                  modifier = Modifier.testTag("profile_name_saved_badge"),
+                ) {
+                  Icon(
+                    imageVector = Icons.Filled.CheckCircle,
+                    contentDescription = null,
+                    tint = positiveColor,
+                    modifier = Modifier.size(14.dp),
+                  )
+                  Spacer(modifier = Modifier.width(4.dp))
+                  Text(
+                    text = "Saved",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = positiveColor,
+                  )
+                }
+              }
+            }
+          }
+
+          if (pendingRenameOp != null) {
+            Spacer(modifier = Modifier.height(8.dp))
+            val isFailedRename = pendingRenameOp.status == SyncOperationStatus.FAILED
+            Surface(
+              color =
+                if (isFailedRename) negativeColor.copy(alpha = 0.14f)
+                else MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.55f),
+              shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp),
+              modifier = Modifier.fillMaxWidth().testTag("profile_name_pending_banner"),
+            ) {
+              Column(
+                modifier = Modifier.padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+              ) {
                 Text(
-                  text = "Saved",
-                  style = MaterialTheme.typography.labelSmall,
+                  text = "Pending rename: \"${pendingRenameOp.newName}\" (waiting for Firestore confirmation)",
+                  style = MaterialTheme.typography.labelMedium,
                   fontWeight = FontWeight.SemiBold,
-                  color = positiveColor,
+                  color = if (isFailedRename) negativeColor else MaterialTheme.colorScheme.onSurface,
                 )
+                pendingRenameOp.lastError?.takeIf { it.isNotBlank() }?.let { errText ->
+                  Text(
+                    text = errText,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (isFailedRename) negativeColor else MaterialTheme.colorScheme.onSurfaceVariant,
+                  )
+                }
+                Row(
+                  modifier = Modifier.fillMaxWidth(),
+                  horizontalArrangement = Arrangement.End,
+                ) {
+                  TextButton(
+                    onClick = onRetryPendingRename,
+                    enabled = !isBusy,
+                    modifier = Modifier.testTag("profile_retry_name_button"),
+                  ) {
+                    Text("Retry Sync")
+                  }
+                }
               }
             }
           }

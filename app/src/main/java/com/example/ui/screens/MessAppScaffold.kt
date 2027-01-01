@@ -94,6 +94,8 @@ import com.example.data.model.CycleMode
 import com.example.data.model.CycleStatus
 import com.example.data.model.MessGroup
 import com.example.data.model.TransactionType
+import com.example.data.sync.RenameMemberOp
+import com.example.domain.MemberDuplicatePolicy
 import com.example.domain.MemberStanding
 import com.example.notifications.MessBackgroundSyncWorker
 import com.example.ui.DownloadUiState
@@ -127,6 +129,7 @@ fun MessAppScaffold(
   val isBusy by viewModel.isBusy.collectAsStateWithLifecycle()
   val lastSyncedMillis by viewModel.lastSyncedMillis.collectAsStateWithLifecycle()
   val syncStatus by viewModel.syncStatusState.collectAsStateWithLifecycle()
+  val pendingSyncOps by viewModel.pendingSyncOps.collectAsStateWithLifecycle()
   val snackbarMessage by viewModel.snackbarMessage.collectAsStateWithLifecycle()
   val liveUserProfile by viewModel.liveUserProfile.collectAsStateWithLifecycle()
   val appUpdateState by viewModel.appUpdateState.collectAsStateWithLifecycle()
@@ -152,11 +155,19 @@ fun MessAppScaffold(
 
   val readyData = (uiState as? MessUiState.Ready)?.data
   val linkedMember =
-    readyData?.members?.firstOrNull { it.linkedUid == readyData.currentUserId && !it.isRemoved }
+    readyData?.let {
+      MemberDuplicatePolicy.resolveCanonicalLinkedMember(it.members, it.currentUserId)
+    }
   val resolvedDisplayName =
     linkedMember?.name?.takeIf { it.isNotBlank() }
       ?: liveUserProfile?.displayName?.takeIf { it.isNotBlank() }
       ?: userDisplayName
+  val pendingRenameOp =
+    pendingSyncOps
+      .filterIsInstance<RenameMemberOp>()
+      .lastOrNull { op ->
+        readyData == null || op.groupId == readyData.activeGroup.id || op.groupId.isBlank()
+      }
   val resolvedEmail =
     liveEmail.takeIf { it.isNotBlank() }
       ?: liveUserProfile?.email?.takeIf { it.isNotBlank() }
@@ -199,6 +210,8 @@ fun MessAppScaffold(
             onSignOut()
           },
           syncStatus = syncStatus,
+          pendingRenameOp = pendingRenameOp,
+          onRetryPendingRename = { viewModel.triggerManualSync() },
         )
         SnackbarHost(
           hostState = snackbarHostState,
@@ -568,8 +581,11 @@ private fun MessDashboardContent(
                   }
                 ) {
                   MemberAvatar(
-                    name = data.members.firstOrNull { it.linkedUid == data.currentUserId }?.name ?: userDisplayName,
-                    photoBase64 = data.members.firstOrNull { it.linkedUid == data.currentUserId }?.avatarBase64.orEmpty(),
+                    name =
+                      linkedMember?.name?.takeIf { it.isNotBlank() }
+                        ?: liveUserProfile?.displayName?.takeIf { it.isNotBlank() }
+                        ?: userDisplayName,
+                    photoBase64 = linkedMember?.avatarBase64.orEmpty(),
                     size = 32.dp,
                     openPhotoOnTap = false,
                     modifier = Modifier.testTag("my_profile_avatar"),
@@ -838,6 +854,9 @@ private fun MessDashboardContent(
                 onSendReminder = { standing -> pendingReminderStanding = standing },
                 onCopiedCode = { msg -> viewModel.showSnackbar(msg) },
                 onRegenerateInviteCode = viewModel::regenerateInviteCode,
+                onMergeDuplicateMember = { canonical, dup ->
+                  viewModel.mergeDuplicateMembers(canonical, dup)
+                },
               )
             }
           }

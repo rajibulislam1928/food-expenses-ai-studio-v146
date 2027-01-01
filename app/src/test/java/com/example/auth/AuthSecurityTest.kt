@@ -251,7 +251,8 @@ class AuthSecurityTest {
 
     override suspend fun propagateMemberUidsIfNeeded(group: MessGroup, cycles: List<MessCycle>, members: List<MessMember>, meals: List<MealEntry>, transactions: List<MessTransaction>, activityLogs: List<MessActivityLog>) {}
     override suspend fun addMember(group: MessGroup, name: String, role: MemberRole): Result<String> = Result.success("m1")
-    override suspend fun updateMyProfileName(groupId: String?, member: MessMember?, newName: String): Result<Unit> = Result.success(Unit)
+    override suspend fun updateMyProfileName(groupId: String?, member: MessMember?, newName: String, expectedUid: String?, serverTimeoutMs: Long): Result<Unit> = Result.success(Unit)
+    override suspend fun mergeDuplicateMembers(group: MessGroup, canonicalMemberId: String, duplicateMemberId: String): Result<Int> = Result.success(0)
     override suspend fun updateMyMemberPhoto(groupId: String, member: MessMember, avatarBase64: String?): Result<Unit> = Result.success(Unit)
     override suspend fun updateMemberEditPermission(group: MessGroup, member: MessMember, canEdit: Boolean): Result<Unit> = Result.success(Unit)
     override suspend fun updateMemberActive(groupId: String, member: MessMember, isActive: Boolean): Result<Unit> = Result.success(Unit)

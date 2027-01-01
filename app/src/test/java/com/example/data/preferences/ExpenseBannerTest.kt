@@ -18,9 +18,9 @@ import org.robolectric.annotation.Config
 class ExpenseBannerTest {
 
   @Test
-  fun `app build config matches v1_4_28 and versionCode 68`() {
-    assertEquals(68, BuildConfig.VERSION_CODE)
-    assertEquals("1.4.28", BuildConfig.VERSION_NAME)
+  fun `app build config matches v1_4_29 and versionCode 69`() {
+    assertEquals(69, BuildConfig.VERSION_CODE)
+    assertEquals("1.4.29", BuildConfig.VERSION_NAME)
   }
 
   @Test

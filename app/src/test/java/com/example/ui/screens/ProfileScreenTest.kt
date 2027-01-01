@@ -10,6 +10,8 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextReplacement
+import com.example.data.sync.RenameMemberOp
+import com.example.data.sync.SyncOperationStatus
 import com.example.ui.SyncStatusUi
 import com.example.ui.theme.MessExpenseTheme
 import com.example.update.AppUpdateReleaseInfo
@@ -143,5 +145,53 @@ class ProfileScreenTest {
     }
 
     composeRule.onAllNodesWithText("Offline · 2 queued").assertCountEquals(1)
+  }
+
+  @Test
+  fun profileScreen_pendingAndFailedRename_hideSavedBadge_showErrorAndTriggerRetry() {
+    var retryCalls = 0
+    composeRule.setContent {
+      MessExpenseTheme {
+        ProfileScreen(
+          displayName = "Member A",
+          email = "a@test.com",
+          photoBase64 = "",
+          isGoogleLinked = true,
+          canUpdatePhoto = true,
+          isBusy = false,
+          currentVersionName = "1.4.29",
+          appUpdateState = AppUpdateUiState.Idle,
+          lastSyncedMillis = 1_700_000_000_000L,
+          onNavigateBack = {},
+          onPickPhoto = {},
+          onRemovePhoto = {},
+          onSaveName = {},
+          onSignInOrSwitchGoogle = {},
+          onCheckForUpdates = {},
+          onDownloadAndInstallUpdate = {},
+          onInstallReadyApk = { _, _ -> },
+          onOpenReleasePage = {},
+          onSignOut = {},
+          syncStatus = SyncStatusUi(isOnline = true, failedCount = 1, latestError = "PERMISSION_DENIED: Denied by rules"),
+          pendingRenameOp =
+            RenameMemberOp(
+              groupId = "g1",
+              memberId = "m1",
+              linkedUid = "u1",
+              newName = "Member A Renamed",
+              status = SyncOperationStatus.FAILED,
+              lastError = "PERMISSION_DENIED: Denied by rules",
+            ),
+          onRetryPendingRename = { retryCalls++ },
+        )
+      }
+    }
+
+    composeRule.onAllNodesWithTag("profile_name_saved_badge").assertCountEquals(0)
+    composeRule.onNodeWithTag("profile_name_pending_badge").performScrollTo().fetchSemanticsNode()
+    composeRule.onNodeWithTag("profile_name_pending_banner").performScrollTo().fetchSemanticsNode()
+    composeRule.onAllNodesWithText("PERMISSION_DENIED: Denied by rules").assertCountEquals(1)
+    composeRule.onNodeWithTag("profile_retry_name_button").performScrollTo().performClick()
+    assertEquals(1, retryCalls)
   }
 }

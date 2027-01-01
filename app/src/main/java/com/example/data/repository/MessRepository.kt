@@ -4,7 +4,9 @@ import android.content.Context
 import android.util.Log
 import com.example.R
 import com.example.data.OperationType
+import com.example.data.export.ImportedMemberRow
 import com.example.data.export.ImportedWorkbookData
+import com.example.domain.MemberDuplicatePolicy
 import com.example.data.handleFirestoreError
 import com.example.data.unwrapFirestoreException
 import com.example.security.MessInputValidator
@@ -210,7 +212,15 @@ class MessRepository(
         80,
       ).ifBlank { "Mess Member" }
     try {
-      val existing = docRef.get().await()
+      val existing =
+        try {
+          withTimeout(DEFAULT_WRITE_TIMEOUT_MS) { docRef.get(Source.SERVER).await() }
+        } catch (e: CancellationException) {
+          if (e !is TimeoutCancellationException) throw e
+          docRef.get().await()
+        } catch (_: Exception) {
+          docRef.get().await()
+        }
       if (!existing.exists()) {
         val payload =
           mapOf(
@@ -322,7 +332,11 @@ class MessRepository(
         .map { snapshot ->
           snapshot
             .toObjects(MessMember::class.java, ServerTimestampBehavior.ESTIMATE)
-            .sortedWith(compareBy<MessMember> { it.role != MemberRole.MANAGER.name }.thenBy { it.name })
+            .sortedWith(
+              compareBy<MessMember> { it.role != MemberRole.MANAGER.name }
+                .thenBy { it.name }
+                .thenBy { it.id }
+            )
         }
         .catch { error ->
           if (error is CancellationException && error.cause == null) throw error
@@ -672,16 +686,31 @@ class MessRepository(
           .await()
           .toObjects(MessMember::class.java)
 
-      val alreadyLinked = existingMembers.any { it.linkedUid == uid }
+      val existingLinked = existingMembers.filter { !it.isRemoved && it.linkedUid == uid }
+      val alreadyLinked = existingLinked.isNotEmpty()
       val matchByName = if (!alreadyLinked) {
         existingMembers.firstOrNull {
-          it.linkedUid.isNullOrBlank() &&
+          !it.isRemoved &&
+            it.linkedUid.isNullOrBlank() &&
+            it.role == MemberRole.MEMBER.name &&
             it.name.trim().equals(cleanDisplayName, ignoreCase = true)
         }
       } else null
 
       val batch = db.batch()
-      if (matchByName != null) {
+      if (alreadyLinked) {
+        existingLinked.forEach { linkedMember ->
+          val memberRef =
+            groupRef.collection("members").document(MessInputValidator.requireValidId(linkedMember.id, "member"))
+          batch.update(
+            memberRef,
+            mapOf(
+              "memberUids" to updatedGroup.memberUids,
+              "updatedAt" to FieldValue.serverTimestamp(),
+            ),
+          )
+        }
+      } else if (matchByName != null) {
         val memberRef = groupRef.collection("members").document(MessInputValidator.requireValidId(matchByName.id, "member"))
         batch.update(
           memberRef,
@@ -847,8 +876,10 @@ class MessRepository(
     groupId: String?,
     member: MessMember?,
     newName: String,
+    expectedUid: String?,
+    serverTimeoutMs: Long,
   ): Result<Unit> = runCatching {
-    val uid = requireUserId()
+    val uid = requireUserId(expectedUid)
     val safeGroupId = MessInputValidator.requireValidOptionalId(groupId, "group")
     val cleanName = MessInputValidator.sanitizeSingleLine(newName, 60)
     require(cleanName.isNotEmpty()) { "Member name cannot be empty." }
@@ -862,46 +893,59 @@ class MessRepository(
 
     val userDocRef = db.collection("users").document(uid)
     val existingUserSnap =
-      runCatching { userDocRef.get().await() }.getOrElse {
-        if (it is CancellationException) throw it
-        null
+      try {
+        withTimeout(serverTimeoutMs) { userDocRef.get(Source.SERVER).await() }
+      } catch (e: CancellationException) {
+        if (e is TimeoutCancellationException) {
+          handleFirestoreError(e, OperationType.GET, userDocRef.path)
+          throw e
+        }
+        throw e
+      } catch (e: Exception) {
+        handleFirestoreError(e, OperationType.GET, userDocRef.path)
+        throw e
       }
-    val existingUserName = existingUserSnap?.getString("displayName")?.trim().orEmpty()
+    val existingUserName = existingUserSnap.getString("displayName")?.trim().orEmpty()
     val authName = auth.currentUser?.displayName?.trim().orEmpty()
 
-    // Update this member's linked row across every group they belong to so all roommates see it.
+    // Update this member's linked row across every group they belong to by linkedUid/memberId only.
     val userGroupIds = linkedSetOf<String>()
     if (safeGroupId.isNotEmpty()) userGroupIds.add(safeGroupId)
     val groupsSnap =
       try {
-        db.collection("messGroups").whereArrayContains("memberUids", uid).get().await()
+        withTimeout(serverTimeoutMs) {
+          db.collection("messGroups").whereArrayContains("memberUids", uid).get(Source.SERVER).await()
+        }
       } catch (e: CancellationException) {
-        throw e
-      } catch (e: Exception) {
-        if (memberTargets.isEmpty() && !groupId.isNullOrBlank()) {
+        if (e is TimeoutCancellationException) {
           handleFirestoreError(e, OperationType.LIST, "messGroups")
           throw e
         }
-        null
+        throw e
+      } catch (e: Exception) {
+        handleFirestoreError(e, OperationType.LIST, "messGroups")
+        throw e
       }
-    groupsSnap?.documents?.forEach { userGroupIds.add(it.id) }
+    groupsSnap.documents.forEach { userGroupIds.add(it.id) }
 
     for (gid in userGroupIds) {
       val membersCol = db.collection("messGroups").document(gid).collection("members")
       val linkedSnap =
         try {
-          membersCol.whereEqualTo("linkedUid", uid).get().await()
+          withTimeout(serverTimeoutMs) {
+            membersCol.whereEqualTo("linkedUid", uid).get(Source.SERVER).await()
+          }
         } catch (e: CancellationException) {
-          throw e
-        } catch (e: Exception) {
-          val alreadyTargetedInGroup = memberTargets.keys.any { it.startsWith("messGroups/$gid/members/") }
-          if (!alreadyTargetedInGroup) {
+          if (e is TimeoutCancellationException) {
             handleFirestoreError(e, OperationType.LIST, membersCol.path)
             throw e
           }
-          null
+          throw e
+        } catch (e: Exception) {
+          handleFirestoreError(e, OperationType.LIST, membersCol.path)
+          throw e
         }
-      val linkedDocs = linkedSnap?.documents.orEmpty().filter { it.getBoolean("isRemoved") != true }
+      val linkedDocs = linkedSnap.documents.filter { it.getBoolean("isRemoved") != true }
       if (linkedDocs.isNotEmpty()) {
         linkedDocs.forEach { doc -> memberTargets[doc.reference.path] = doc.reference }
       } else {
@@ -914,8 +958,10 @@ class MessRepository(
               .toSet()
           if (candidateNames.isNotEmpty()) {
             val allMembersSnap =
-              runCatching { membersCol.get().await() }.getOrElse {
-                if (it is CancellationException) throw it
+              runCatching {
+                withTimeout(serverTimeoutMs) { membersCol.get(Source.SERVER).await() }
+              }.getOrElse {
+                if (it is CancellationException && it !is TimeoutCancellationException) throw it
                 null
               }
             val unlinkedMatch =
@@ -927,7 +973,10 @@ class MessRepository(
                 linked.isBlank() && !removed && role == MemberRole.MEMBER.name && docName in candidateNames
               }
             if (unlinkedMatch != null) {
-              val groupSnap = runCatching { db.collection("messGroups").document(gid).get().await() }.getOrNull()
+              val groupSnap =
+                runCatching {
+                  withTimeout(serverTimeoutMs) { db.collection("messGroups").document(gid).get(Source.SERVER).await() }
+                }.getOrNull()
               val groupMemberUids = (groupSnap?.get("memberUids") as? List<*>)?.filterIsInstance<String>().orEmpty()
               val claimUpdates =
                 mutableMapOf<String, Any>(
@@ -938,15 +987,21 @@ class MessRepository(
                 claimUpdates["memberUids"] = groupMemberUids
               }
               try {
-                unlinkedMatch.reference.update(claimUpdates).await()
+                withTimeout(serverTimeoutMs) {
+                  unlinkedMatch.reference.update(claimUpdates).await()
+                }
               } catch (e: CancellationException) {
+                if (e is TimeoutCancellationException) {
+                  handleFirestoreError(e, OperationType.UPDATE, unlinkedMatch.reference.path)
+                  throw e
+                }
                 throw e
               } catch (e: Exception) {
                 handleFirestoreError(e, OperationType.UPDATE, unlinkedMatch.reference.path)
                 val firestoreErr = e.unwrapFirestoreException()
                 if (firestoreErr?.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
                   throw IllegalStateException(
-                    "Could not link and rename your group member profile. Deploy the latest firestore.rules to Firebase (database ai-studio-android-messexpe-636e7c9b-5db9-4c71-843b-4e5c91a03a89).",
+                    "PERMISSION_DENIED: Could not link and rename your group member profile.",
                     e,
                   )
                 }
@@ -961,22 +1016,28 @@ class MessRepository(
 
     for (memberRef in memberTargets.values) {
       try {
-        memberRef
-          .update(
-            mapOf(
-              "name" to cleanName,
-              "updatedAt" to FieldValue.serverTimestamp(),
+        withTimeout(serverTimeoutMs) {
+          memberRef
+            .update(
+              mapOf(
+                "name" to cleanName,
+                "updatedAt" to FieldValue.serverTimestamp(),
+              )
             )
-          )
-          .await()
+            .await()
+        }
       } catch (e: CancellationException) {
+        if (e is TimeoutCancellationException) {
+          handleFirestoreError(e, OperationType.UPDATE, memberRef.path)
+          throw e
+        }
         throw e
       } catch (e: Exception) {
         handleFirestoreError(e, OperationType.UPDATE, memberRef.path)
         val firestoreErr = e.unwrapFirestoreException()
         if (firestoreErr?.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
           throw IllegalStateException(
-            "Could not save your name for other group members. Deploy the latest firestore.rules to Firebase (database ai-studio-android-messexpe-636e7c9b-5db9-4c71-843b-4e5c91a03a89).",
+            "PERMISSION_DENIED: Could not save your name to Firestore for other group members.",
             e,
           )
         }
@@ -985,47 +1046,296 @@ class MessRepository(
     }
 
     try {
-      val existing = existingUserSnap ?: userDocRef.get().await()
-      if (!existing.exists()) {
-        val cleanEmail = (auth.currentUser?.email ?: "").take(120)
-        userDocRef
-          .set(
-            mapOf(
-              "userId" to uid,
+      withTimeout(serverTimeoutMs) {
+        if (!existingUserSnap.exists()) {
+          val cleanEmail = (auth.currentUser?.email ?: "").take(120)
+          userDocRef
+            .set(
+              mapOf(
+                "userId" to uid,
+                "displayName" to cleanName,
+                "email" to cleanEmail,
+                "activeGroupId" to "",
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp(),
+              )
+            )
+            .await()
+        } else {
+          val updates =
+            mutableMapOf<String, Any>(
               "displayName" to cleanName,
-              "email" to cleanEmail,
-              "activeGroupId" to "",
-              "createdAt" to FieldValue.serverTimestamp(),
               "updatedAt" to FieldValue.serverTimestamp(),
             )
-          )
-          .await()
-      } else {
-        val updates =
-          mutableMapOf<String, Any>(
-            "displayName" to cleanName,
-            "updatedAt" to FieldValue.serverTimestamp(),
-          )
-        if (existing.getString("email") == null) {
-          updates["email"] = (auth.currentUser?.email ?: "").take(120)
+          if (existingUserSnap.getString("email") == null) {
+            updates["email"] = (auth.currentUser?.email ?: "").take(120)
+          }
+          userDocRef.update(updates).await()
         }
-        userDocRef.update(updates).await()
       }
     } catch (e: CancellationException) {
+      if (e is TimeoutCancellationException) {
+        handleFirestoreError(e, OperationType.WRITE, userDocRef.path)
+        throw e
+      }
       throw e
     } catch (e: Exception) {
       handleFirestoreError(e, OperationType.WRITE, userDocRef.path)
       throw e
     }
 
+    // Clear stale client Auth displayName cache only after Firestore confirms the server commit.
     runCatching {
       val currentUser = auth.currentUser
       if (currentUser != null && currentUser.uid == uid) {
         currentUser
           .updateProfile(userProfileChangeRequest { displayName = cleanName })
           .await()
+        currentUser.reload().await()
       }
-    }.onFailure { if (it is CancellationException) throw it }
+    }.onFailure { if (it is CancellationException && it !is TimeoutCancellationException) throw it }
+  }
+
+  override suspend fun mergeDuplicateMembers(
+    group: MessGroup,
+    canonicalMemberId: String,
+    duplicateMemberId: String,
+  ): Result<Int> = runCatching {
+    val uid = requireUserId()
+    val safeGroupId = MessInputValidator.requireValidId(group.id, "group")
+    val safeCanonicalId = MessInputValidator.requireValidId(canonicalMemberId, "canonical member")
+    val safeDuplicateId = MessInputValidator.requireValidId(duplicateMemberId, "duplicate member")
+    require(safeCanonicalId != safeDuplicateId) { "Canonical and duplicate members must be different." }
+
+    val groupRef = db.collection("messGroups").document(safeGroupId)
+    val liveGroup =
+      withTimeout(DEFAULT_WRITE_TIMEOUT_MS) {
+        groupRef.get(Source.SERVER).await().toObject(MessGroup::class.java)
+      } ?: error("This mess no longer exists.")
+    require(uid == liveGroup.ownerUid && uid == group.ownerUid) {
+      "Only the group manager can merge duplicate member profiles."
+    }
+
+    val membersCol = groupRef.collection("members")
+    val cyclesCol = groupRef.collection("cycles")
+    val mealsCol = groupRef.collection("mealEntries")
+    val txsCol = groupRef.collection("transactions")
+
+    val (beforeMembers, beforeCycles, beforeMeals, beforeTxs) =
+      withTimeout(DEFAULT_WRITE_TIMEOUT_MS) {
+        coroutineScope {
+          val mDeferred = async { membersCol.get(Source.SERVER).await().toObjects(MessMember::class.java) }
+          val cDeferred = async { cyclesCol.get(Source.SERVER).await().toObjects(MessCycle::class.java) }
+          val meDeferred = async { mealsCol.get(Source.SERVER).await().toObjects(MealEntry::class.java) }
+          val tDeferred = async { txsCol.get(Source.SERVER).await().toObjects(MessTransaction::class.java) }
+          listOf(mDeferred.await(), cDeferred.await(), meDeferred.await(), tDeferred.await())
+        }
+      }.let { list ->
+        @Suppress("UNCHECKED_CAST")
+        MergedSnapshotQuad(
+          members = list[0] as List<MessMember>,
+          cycles = list[1] as List<MessCycle>,
+          meals = list[2] as List<MealEntry>,
+          txs = list[3] as List<MessTransaction>,
+        )
+      }
+
+    val canonical = beforeMembers.firstOrNull { it.id == safeCanonicalId }
+      ?: error("Canonical member profile no longer exists.")
+    val duplicate = beforeMembers.firstOrNull { it.id == safeDuplicateId }
+      ?: error("Duplicate member profile no longer exists.")
+    require(duplicate.role != MemberRole.MANAGER.name && duplicate.linkedUid != liveGroup.ownerUid) {
+      "The manager profile must remain the canonical profile."
+    }
+    if (canonical.linkedUid.isNotBlank() &&
+      duplicate.linkedUid.isNotBlank() &&
+      canonical.linkedUid != duplicate.linkedUid
+    ) {
+      throw IllegalStateException("Cannot merge two profiles linked to different Google/Email accounts.")
+    }
+
+    val dupMeals = beforeMeals.filter { it.memberId == safeDuplicateId && it.totalMeals() > 0.0001 }
+    val dupTxs = beforeTxs.filter { it.paidByMemberId == safeDuplicateId }
+
+    // Pre-validate same-day combined meal totals against Firestore Rules bounds before mutating anything.
+    val canonicalMealByKey =
+      beforeMeals
+        .filter { it.memberId == safeCanonicalId }
+        .groupBy { it.cycleId to it.dateEpochDay }
+    dupMeals.forEach { dupMeal ->
+      val sameDayCanonical = canonicalMealByKey[dupMeal.cycleId to dupMeal.dateEpochDay].orEmpty()
+      val mergedLunch = sameDayCanonical.sumOf { it.lunch } + dupMeal.lunch
+      val mergedDinner = sameDayCanonical.sumOf { it.dinner } + dupMeal.dinner
+      val mergedGuest = sameDayCanonical.sumOf { it.guestMeals } + dupMeal.guestMeals
+      MessInputValidator.validateMealCounts(mergedLunch, mergedDinner, mergedGuest)
+    }
+
+    val touchedCycleIds =
+      (dupMeals.map { it.cycleId } + dupTxs.map { it.cycleId })
+        .filter { it.isNotBlank() }
+        .toSet()
+    val temporarilyUnlockedCycleIds =
+      beforeCycles
+        .filter { it.id in touchedCycleIds && it.status == CycleStatus.CLOSED.name }
+        .map { it.id }
+
+    suspend fun setCycleStatuses(cycleIds: List<String>, status: CycleStatus) {
+      cycleIds.forEach { cid ->
+        withTimeout(DEFAULT_WRITE_TIMEOUT_MS) {
+          cyclesCol.document(cid).update(
+            mapOf(
+              "status" to status.name,
+              "updatedAt" to FieldValue.serverTimestamp(),
+            )
+          ).await()
+        }
+      }
+    }
+
+    if (temporarilyUnlockedCycleIds.isNotEmpty()) {
+      setCycleStatuses(temporarilyUnlockedCycleIds, CycleStatus.ACTIVE)
+    }
+
+    var mergedCount = 0
+    try {
+      // Step 1: Remap all transactions (bazaar, fixed, deposits, settlements) in place without deletion.
+      dupTxs.chunked(350).forEach { chunk ->
+        val batch = db.batch()
+        chunk.forEach { tx ->
+          batch.update(
+            txsCol.document(tx.id),
+            mapOf(
+              "paidByMemberId" to safeCanonicalId,
+              "memberUids" to liveGroup.memberUids,
+              "updatedAt" to FieldValue.serverTimestamp(),
+            ),
+          )
+        }
+        withTimeout(DEFAULT_WRITE_TIMEOUT_MS) { batch.commit().await() }
+        mergedCount += chunk.size
+      }
+
+      // Step 2: Remap all meals onto canonical memberId first, then zero duplicate's slot (zero deletions).
+      val dupMealsByTargetDay = dupMeals.groupBy { it.cycleId to it.dateEpochDay }
+      for ((cycleDayKey, dayDupMeals) in dupMealsByTargetDay) {
+        val (cid, day) = cycleDayKey
+        val targetDocId = "${cid}_${day}_${safeCanonicalId}"
+        val targetRef = mealsCol.document(targetDocId)
+        val targetSnap = withTimeout(DEFAULT_WRITE_TIMEOUT_MS) { targetRef.get(Source.SERVER).await() }
+        val existingLunch = if (targetSnap.exists()) targetSnap.getDouble("lunch") ?: 0.0 else 0.0
+        val existingDinner = if (targetSnap.exists()) targetSnap.getDouble("dinner") ?: 0.0 else 0.0
+        val existingGuest = if (targetSnap.exists()) targetSnap.getDouble("guestMeals") ?: 0.0 else 0.0
+        val sumLunch = existingLunch + dayDupMeals.sumOf { it.lunch }
+        val sumDinner = existingDinner + dayDupMeals.sumOf { it.dinner }
+        val sumGuest = existingGuest + dayDupMeals.sumOf { it.guestMeals }
+        MessInputValidator.validateMealCounts(sumLunch, sumDinner, sumGuest)
+
+        withTimeout(DEFAULT_WRITE_TIMEOUT_MS) {
+          if (targetSnap.exists()) {
+            targetRef.update(
+              mapOf(
+                "lunch" to sumLunch,
+                "dinner" to sumDinner,
+                "guestMeals" to sumGuest,
+                "updatedByUid" to uid,
+                "memberUids" to liveGroup.memberUids,
+                "updatedAt" to FieldValue.serverTimestamp(),
+              )
+            ).await()
+          } else {
+            targetRef.set(
+              mapOf(
+                "groupId" to safeGroupId,
+                "cycleId" to cid,
+                "memberUids" to liveGroup.memberUids,
+                "memberId" to safeCanonicalId,
+                "dateEpochDay" to day,
+                "lunch" to sumLunch,
+                "dinner" to sumDinner,
+                "guestMeals" to sumGuest,
+                "updatedByUid" to uid,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp(),
+              )
+            ).await()
+          }
+        }
+
+        // Only after canonical meal write is confirmed on server, zero duplicate's slot (never delete).
+        dayDupMeals.forEach { dupMeal ->
+          withTimeout(DEFAULT_WRITE_TIMEOUT_MS) {
+            mealsCol.document(dupMeal.id).update(
+              mapOf(
+                "lunch" to 0.0,
+                "dinner" to 0.0,
+                "guestMeals" to 0.0,
+                "updatedByUid" to uid,
+                "memberUids" to liveGroup.memberUids,
+                "updatedAt" to FieldValue.serverTimestamp(),
+              )
+            ).await()
+          }
+          mergedCount++
+        }
+      }
+
+      // Step 3: Preserve linkedUid and edit access on canonical member before retiring duplicate.
+      val canonicalUpdates = mutableMapOf<String, Any>()
+      if (canonical.linkedUid.isBlank() &&
+        duplicate.linkedUid.isNotBlank() &&
+        duplicate.linkedUid in liveGroup.memberUids
+      ) {
+        canonicalUpdates["linkedUid"] = duplicate.linkedUid
+      }
+      if (!canonical.canEditMealsAndExpenses && duplicate.canEditMealsAndExpenses) {
+        canonicalUpdates["canEditMealsAndExpenses"] = true
+      }
+      if (canonicalUpdates.isNotEmpty()) {
+        canonicalUpdates["updatedAt"] = FieldValue.serverTimestamp()
+        withTimeout(DEFAULT_WRITE_TIMEOUT_MS) {
+          membersCol.document(safeCanonicalId).update(canonicalUpdates).await()
+        }
+      }
+
+      // Step 4: Re-read server records and verify before/after totals match identically.
+      val (afterMembersRaw, afterMeals, afterTxs) =
+        withTimeout(DEFAULT_WRITE_TIMEOUT_MS) {
+          coroutineScope {
+            val mDeferred = async { membersCol.get(Source.SERVER).await().toObjects(MessMember::class.java) }
+            val meDeferred = async { mealsCol.get(Source.SERVER).await().toObjects(MealEntry::class.java) }
+            val tDeferred = async { txsCol.get(Source.SERVER).await().toObjects(MessTransaction::class.java) }
+            Triple(mDeferred.await(), meDeferred.await(), tDeferred.await())
+          }
+        }
+      val afterMembersWithoutRetired = afterMembersRaw.filterNot { it.id == safeDuplicateId }
+      val verification =
+        MemberDuplicatePolicy.verifyMergePreservesTotals(
+          cycles = beforeCycles,
+          beforeMembers = beforeMembers,
+          beforeMeals = beforeMeals,
+          beforeTxs = beforeTxs,
+          afterMembers = afterMembersWithoutRetired,
+          afterMeals = afterMeals,
+          afterTxs = afterTxs,
+          canonicalId = safeCanonicalId,
+          duplicateId = safeDuplicateId,
+        )
+      if (!verification.matches) {
+        throw IllegalStateException(
+          verification.mismatchReason ?: "Merge verification failed; duplicate profile was kept intact."
+        )
+      }
+    } finally {
+      if (temporarilyUnlockedCycleIds.isNotEmpty()) {
+        runCatching { setCycleStatuses(temporarilyUnlockedCycleIds, CycleStatus.CLOSED) }
+      }
+    }
+
+    // Step 5: Only after totals verification succeeds, retire the duplicate member profile doc.
+    withTimeout(DEFAULT_WRITE_TIMEOUT_MS) {
+      membersCol.document(safeDuplicateId).delete().await()
+    }
+    mergedCount
   }
 
   override suspend fun updateMyMemberPhoto(
@@ -2225,40 +2535,117 @@ class MessRepository(
     val safeGroupId = MessInputValidator.requireValidId(group.id, "group")
     val safeCycleId = MessInputValidator.requireValidId(cycleId, "cycle")
     val groupRef = db.collection("messGroups").document(safeGroupId)
-    val memberIdByName =
-      existingMembers.associate { MessInputValidator.sanitizeSingleLine(it.name, 60).lowercase() to it.id }.toMutableMap()
+    val membersCol = groupRef.collection("members")
 
-    val newMemberKeys =
-      imported.memberNames
-        .map { MessInputValidator.sanitizeSingleLine(it, 60).lowercase() }
-        .filter { it.isNotEmpty() && !memberIdByName.containsKey(it) }
-        .distinct()
-    if (newMemberKeys.isNotEmpty()) {
-      require(uid == group.ownerUid) { "Only the group manager can add new members during Excel import." }
-    }
+    val liveMembers =
+      runCatching {
+        withTimeout(DEFAULT_WRITE_TIMEOUT_MS) {
+          membersCol.get(Source.SERVER).await().toObjects(MessMember::class.java)
+        }
+      }.getOrElse {
+        if (it is CancellationException && it !is TimeoutCancellationException) throw it
+        existingMembers
+      }.ifEmpty { existingMembers }
+
+    val liveById = liveMembers.associateBy { it.id }
+    val liveByLinkedUid =
+      liveMembers
+        .filter { !it.isRemoved && it.linkedUid.isNotBlank() }
+        .groupBy { it.linkedUid }
+        .mapValues { (_, candidates) -> MemberDuplicatePolicy.pickCanonicalMember(candidates, group.ownerUid) }
+    val memberIdByName =
+      liveMembers
+        .filter { !it.isRemoved }
+        .groupBy { MessInputValidator.sanitizeSingleLine(it.name, 60).lowercase() }
+        .filterKeys { it.isNotEmpty() }
+        .mapValues { (_, candidates) -> MemberDuplicatePolicy.pickCanonicalMember(candidates, group.ownerUid).id }
+        .toMutableMap()
+
+    val importedRows: List<ImportedMemberRow> =
+      if (imported.members.isNotEmpty()) {
+        imported.members
+      } else {
+        imported.memberNames.map { ImportedMemberRow(name = it) }
+      }
 
     val batchOps = mutableListOf<(com.google.firebase.firestore.WriteBatch) -> Unit>()
+    val importedIdToResolvedId = mutableMapOf<String, String>()
+    val renamedMemberIds = hashSetOf<String>()
+    val pendingNewMemberIds = hashSetOf<String>()
 
-    imported.memberNames.forEach { rawName ->
-      val cleanMemberName = MessInputValidator.sanitizeSingleLine(rawName, 60)
-      val key = cleanMemberName.lowercase()
-      if (key.isNotEmpty() && !memberIdByName.containsKey(key)) {
-        val newMemberRef = groupRef.collection("members").document()
-        memberIdByName[key] = newMemberRef.id
-        batchOps.add { batch ->
-          batch.set(
-            newMemberRef,
-            mapOf(
-              "groupId" to safeGroupId,
-              "memberUids" to group.memberUids,
-              "name" to cleanMemberName,
-              "linkedUid" to "",
-              "role" to MemberRole.MEMBER.name,
-              "isActive" to true,
-              "createdAt" to FieldValue.serverTimestamp(),
-              "updatedAt" to FieldValue.serverTimestamp(),
-            ),
-          )
+    for (row in importedRows) {
+      val cleanImportedId = row.memberId.trim()
+      val cleanLinkedUid = row.linkedUid.trim()
+      val cleanMemberName = MessInputValidator.sanitizeSingleLine(row.name, 60)
+      val nameKey = cleanMemberName.lowercase()
+
+      // Priority 1: match by stable memberId
+      val matchedById = cleanImportedId.takeIf { it.isNotBlank() }?.let { liveById[it] }
+      // Priority 2: match by linked Auth UID (cross-group restore or re-linked device)
+      val matchedByUid = cleanLinkedUid.takeIf { it.isNotBlank() }?.let { liveByLinkedUid[it] }
+      // Priority 3: legacy fallback by normalized name only when no stable ID/UID was matched
+      val fallbackByNameId =
+        if (matchedById == null && matchedByUid == null && nameKey.isNotEmpty()) {
+          memberIdByName[nameKey]
+        } else {
+          null
+        }
+      val existingMatch = matchedById ?: matchedByUid ?: fallbackByNameId?.let { liveById[it] }
+
+      if (existingMatch != null) {
+        if (cleanImportedId.isNotBlank()) importedIdToResolvedId[cleanImportedId] = existingMatch.id
+        if (nameKey.isNotEmpty()) memberIdByName[nameKey] = existingMatch.id
+
+        // Different name for same memberId/linkedUid updates display name only — never creates a 2nd member.
+        if ((matchedById != null || matchedByUid != null) &&
+          cleanMemberName.isNotEmpty() &&
+          cleanMemberName != existingMatch.name &&
+          cleanMemberName != existingMatch.id &&
+          renamedMemberIds.add(existingMatch.id) &&
+          (uid == group.ownerUid || existingMatch.linkedUid == uid)
+        ) {
+          val existingRef = membersCol.document(MessInputValidator.requireValidId(existingMatch.id, "member"))
+          batchOps.add { batch ->
+            batch.update(
+              existingRef,
+              mapOf(
+                "name" to cleanMemberName,
+                "updatedAt" to FieldValue.serverTimestamp(),
+              ),
+            )
+          }
+        }
+      } else if (cleanMemberName.isNotEmpty() || cleanImportedId.isNotEmpty()) {
+        val resolvedName = cleanMemberName.ifBlank { cleanImportedId }
+        val key = resolvedName.lowercase()
+        val alreadyMappedByName = key.isNotEmpty() && memberIdByName.containsKey(key)
+        if (!alreadyMappedByName) {
+          pendingNewMemberIds.add(cleanImportedId.ifBlank { key })
+          require(uid == group.ownerUid) { "Only the group manager can add new members during Excel import." }
+          val newMemberRef = membersCol.document()
+          if (cleanImportedId.isNotBlank()) importedIdToResolvedId[cleanImportedId] = newMemberRef.id
+          if (key.isNotEmpty()) memberIdByName[key] = newMemberRef.id
+          val safeRole =
+            MemberRole.entries.firstOrNull { it.name == row.role }?.name ?: MemberRole.MEMBER.name
+          batchOps.add { batch ->
+            batch.set(
+              newMemberRef,
+              mapOf(
+                "groupId" to safeGroupId,
+                "memberUids" to group.memberUids,
+                "name" to resolvedName,
+                "linkedUid" to "",
+                "role" to safeRole,
+                "isActive" to row.isActive,
+                "canEditMealsAndExpenses" to true,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp(),
+              ),
+            )
+          }
+        } else {
+          val reusedId = memberIdByName[key]!!
+          if (cleanImportedId.isNotBlank()) importedIdToResolvedId[cleanImportedId] = reusedId
         }
       }
     }
@@ -2271,8 +2658,12 @@ class MessRepository(
 
     val resolvedMeals =
       imported.meals.mapNotNull { meal ->
-        val memberId = memberIdByName[MessInputValidator.sanitizeSingleLine(meal.memberName, 60).lowercase()] ?: return@mapNotNull null
-        val safeMealMemberId = MessInputValidator.requireValidId(memberId, "member")
+        val rawId = meal.memberId.trim()
+        val resolvedMemberId =
+          rawId.takeIf { it.isNotBlank() }?.let { importedIdToResolvedId[it] ?: liveById[it]?.id }
+            ?: memberIdByName[MessInputValidator.sanitizeSingleLine(meal.memberName, 60).lowercase()]
+            ?: return@mapNotNull null
+        val safeMealMemberId = MessInputValidator.requireValidId(resolvedMemberId, "member")
         val safeDay = MessInputValidator.validateEpochDay(meal.dateEpochDay)
         MessInputValidator.validateMealCounts(meal.lunch, meal.dinner, meal.guestMeals)
         val entryId = "${safeCycleId}_${safeDay}_${safeMealMemberId}"
@@ -2346,11 +2737,15 @@ class MessRepository(
         TransactionType.entries.firstOrNull { it.name == tx.type }?.name ?: TransactionType.BAZAAR.name
       val cleanTxTitle = MessInputValidator.sanitizeSingleLine(tx.title, 100).ifBlank { safeTxType }
       val cleanTxNotes = MessInputValidator.sanitizeNotes(tx.notes, 300)
+      val rawPayerId = tx.paidByMemberId.trim()
       val payerId =
-        if (tx.payerName.isBlank() || tx.payerName.equals("Mess Pool", ignoreCase = true)) {
+        if (rawPayerId == MessTransaction.POOL_PAYER_ID ||
+          (rawPayerId.isBlank() && (tx.payerName.isBlank() || tx.payerName.equals("Mess Pool", ignoreCase = true)))
+        ) {
           MessTransaction.POOL_PAYER_ID
         } else {
-          memberIdByName[MessInputValidator.sanitizeSingleLine(tx.payerName, 60).lowercase()]
+          rawPayerId.takeIf { it.isNotBlank() }?.let { importedIdToResolvedId[it] ?: liveById[it]?.id }
+            ?: memberIdByName[MessInputValidator.sanitizeSingleLine(tx.payerName, 60).lowercase()]
             ?: MessTransaction.POOL_PAYER_ID
         }
       val txRef = groupRef.collection("transactions").document()
@@ -2389,6 +2784,13 @@ class MessRepository(
       throw e
     }
   }
+
+  private data class MergedSnapshotQuad(
+    val members: List<MessMember>,
+    val cycles: List<MessCycle>,
+    val meals: List<MealEntry>,
+    val txs: List<MessTransaction>,
+  )
 
   companion object {
     private const val TAG = "MessRepository"

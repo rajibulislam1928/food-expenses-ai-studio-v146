@@ -36,6 +36,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -80,16 +81,32 @@ fun SendReminderDialog(
   val formattedDue = MessCalculator.formatAmount(abs(standing.netBalance), group.currencySymbol)
 
   var selectedStyle by remember(standing.member.id) { mutableStateOf(ReminderStyle.DETAILED) }
-  var messageText by remember(standing.member.id) {
+  var messageText by remember(
+    standing.member.id,
+    standing.member.name,
+    standing.netBalance,
+    settlementTransfers,
+    selectedStyle,
+  ) {
     mutableStateOf(
       ReminderMessageBuilder.buildMessage(
         standing = standing,
         group = group,
         cycle = cycle,
         settlementTransfers = settlementTransfers,
-        style = ReminderStyle.DETAILED,
+        style = selectedStyle,
       )
     )
+  }
+  LaunchedEffect(standing.member.name, standing.netBalance, settlementTransfers, selectedStyle) {
+    messageText =
+      ReminderMessageBuilder.buildMessage(
+        standing = standing,
+        group = group,
+        cycle = cycle,
+        settlementTransfers = settlementTransfers,
+        style = selectedStyle,
+      )
   }
 
   Dialog(

@@ -44,6 +44,8 @@ data class SettlementTransfer(
   val toRecipientName: String,
   val amount: Double,
   val category: String,
+  val fromMemberId: String = "",
+  val toRecipientId: String = "",
 )
 
 data class CycleSummary(
@@ -197,18 +199,18 @@ object MessCalculator {
   }
 
   fun computeSettlementPlan(standings: List<MemberStanding>): List<SettlementTransfer> {
-    data class MutableBalance(val name: String, var amount: Double)
+    data class MutableBalance(val memberId: String, val name: String, var amount: Double)
 
     val debtors =
       standings
         .filter { it.netBalance < -0.01 }
-        .map { MutableBalance(it.member.name, -it.netBalance) }
+        .map { MutableBalance(it.member.id, it.member.name, -it.netBalance) }
         .sortedByDescending { it.amount }
         .toMutableList()
     val creditors =
       standings
         .filter { it.netBalance > 0.01 }
-        .map { MutableBalance(it.member.name, it.netBalance) }
+        .map { MutableBalance(it.member.id, it.member.name, it.netBalance) }
         .sortedByDescending { it.amount }
         .toMutableList()
 
@@ -227,6 +229,8 @@ object MessCalculator {
             toRecipientName = creditor.name,
             amount = rounded,
             category = "Member-to-Member",
+            fromMemberId = debtor.memberId,
+            toRecipientId = creditor.memberId,
           )
         )
       }
@@ -246,6 +250,8 @@ object MessCalculator {
             toRecipientName = creditor.name,
             amount = rounded,
             category = "Pool-to-Member Refund",
+            fromMemberId = MessTransaction.POOL_PAYER_ID,
+            toRecipientId = creditor.memberId,
           )
         )
       }
@@ -262,6 +268,8 @@ object MessCalculator {
             toRecipientName = "Mess Pool",
             amount = rounded,
             category = "Member-to-Pool Due",
+            fromMemberId = debtor.memberId,
+            toRecipientId = MessTransaction.POOL_PAYER_ID,
           )
         )
       }
@@ -364,7 +372,12 @@ object MessCalculator {
     if (uid.isBlank()) {
       return explicitActorName.trim().ifBlank { "Roommate" }
     }
-    val linked = members.firstOrNull { it.linkedUid == uid }?.name?.trim().orEmpty()
+    val linked =
+      MemberDuplicatePolicy.resolveCanonicalLinkedMember(
+        members = members,
+        uid = uid,
+        includeRemovedFallback = true,
+      )?.name?.trim().orEmpty()
     if (linked.isNotBlank()) return linked
     if (uid == currentUserId && currentUserDisplayName.isNotBlank()) {
       return currentUserDisplayName.trim()
