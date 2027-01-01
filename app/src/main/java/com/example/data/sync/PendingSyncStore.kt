@@ -532,7 +532,7 @@ class PendingSyncStore(
               }
             }
           }
-          is UpsertMealOp -> Unit
+          is UpsertMealOp, is RenameMemberOp -> Unit
         }
       }
 

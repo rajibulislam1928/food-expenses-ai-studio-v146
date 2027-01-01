@@ -374,10 +374,12 @@ private fun MessDashboardContent(
   onSignOut: () -> Unit,
 ) {
   val context = LocalContext.current
+  val canonicalLinked =
+    MemberDuplicatePolicy.resolveCanonicalLinkedMember(data.members, data.currentUserId)
   val isCycleClosed = data.activeCycle?.status == CycleStatus.CLOSED.name
   val isManager =
     data.activeGroup.ownerUid == data.currentUserId &&
-      data.members.any { it.linkedUid == data.currentUserId && it.role == "MANAGER" }
+      data.members.any { !it.isRemoved && it.linkedUid == data.currentUserId && it.role == "MANAGER" }
   val canEdit =
     if (data.activeGroup.editPermissionsInitialized) data.currentUserId in data.activeGroup.editorUids
     else data.currentUserId in data.activeGroup.memberUids
@@ -581,11 +583,8 @@ private fun MessDashboardContent(
                   }
                 ) {
                   MemberAvatar(
-                    name =
-                      linkedMember?.name?.takeIf { it.isNotBlank() }
-                        ?: liveUserProfile?.displayName?.takeIf { it.isNotBlank() }
-                        ?: userDisplayName,
-                    photoBase64 = linkedMember?.avatarBase64.orEmpty(),
+                    name = canonicalLinked?.name?.takeIf { it.isNotBlank() } ?: userDisplayName,
+                    photoBase64 = canonicalLinked?.avatarBase64.orEmpty(),
                     size = 32.dp,
                     openPhotoOnTap = false,
                     modifier = Modifier.testTag("my_profile_avatar"),
