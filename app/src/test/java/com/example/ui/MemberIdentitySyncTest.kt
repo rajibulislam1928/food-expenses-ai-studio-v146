@@ -117,7 +117,7 @@ class MemberIdentitySyncTest {
   }
 
   @Test
-  fun onlineRename_waitsForConfirmation_showsExactErrorOnFailure_thenUpdatesSameProfileWithTotalsUnchanged() = runTest {
+  fun onlineRename_waitsForConfirmation_showsExactErrorOnFailure_thenUpdatesSameProfileWithTotalsUnchanged() = runTest(testDispatcher) {
     val server = SharedFakeMessServer(group, activeCycle, listOf(alice, bob), dec10)
     val aliceConnectivity = MutableNetworkConnectivityProvider(true)
     val bobConnectivity = MutableNetworkConnectivityProvider(true)
@@ -141,10 +141,11 @@ class MemberIdentitySyncTest {
         pendingSyncStore = PendingSyncStore(uidBob),
       )
 
-    val jobA = launch { aliceVm.uiState.collect {} }
-    val jobB = launch { bobVm.uiState.collect {} }
+    val jobA = backgroundScope.launch(testDispatcher) { aliceVm.uiState.collect {} }
+    val jobB = backgroundScope.launch(testDispatcher) { bobVm.uiState.collect {} }
 
     val beforeData = (aliceVm.uiState.first { it is MessUiState.Ready } as MessUiState.Ready).data
+    bobVm.uiState.first { it is MessUiState.Ready }
     val beforeMeals = beforeData.summary.totalMeals
     val beforeBazaar = beforeData.summary.totalBazaar
     val beforeBobNet = beforeData.summary.standings.first { it.member.id == bob.id }.netBalance
@@ -191,9 +192,10 @@ class MemberIdentitySyncTest {
   }
 
   @Test
-  fun offlineRename_queuesPersistedRetryableChange_flushesOnReconnect_andLatestServerTimestampWins() = runTest {
+  fun offlineRename_queuesPersistedRetryableChange_flushesOnReconnect_andLatestServerTimestampWins() = runTest(testDispatcher) {
     val server = SharedFakeMessServer(group, activeCycle, listOf(alice, bob), dec10)
     val persistenceA = SharedPrefsPendingSyncPersistence(context, cipher = null, prefsName = "rename_sync_test_${UUID.randomUUID()}")
+    val conn1PreRestart = MutableNetworkConnectivityProvider(false)
     val conn1 = MutableNetworkConnectivityProvider(false)
     val conn2 = MutableNetworkConnectivityProvider(false)
 
@@ -203,7 +205,7 @@ class MemberIdentitySyncTest {
         currentUserId = uidBob,
         userDisplayName = "Bob",
         userEmail = "bob@test.com",
-        networkProvider = conn1,
+        networkProvider = conn1PreRestart,
         pendingSyncStore = PendingSyncStore(uidBob, persistenceA),
       )
     val bobDevice2 =
@@ -216,8 +218,10 @@ class MemberIdentitySyncTest {
         pendingSyncStore = PendingSyncStore(uidBob),
       )
 
-    val job1 = launch { bobDevice1.uiState.collect {} }
-    val job2 = launch { bobDevice2.uiState.collect {} }
+    val job1 = backgroundScope.launch(testDispatcher) { bobDevice1.uiState.collect {} }
+    val job2 = backgroundScope.launch(testDispatcher) { bobDevice2.uiState.collect {} }
+    bobDevice1.uiState.first { it is MessUiState.Ready }
+    bobDevice2.uiState.first { it is MessUiState.Ready }
 
     // Both devices rename the same member while offline.
     bobDevice1.updateMyProfileName("Bob Device 1 Offline")
@@ -237,7 +241,8 @@ class MemberIdentitySyncTest {
         networkProvider = conn1,
         pendingSyncStore = PendingSyncStore(uidBob, persistenceA),
       )
-    val job1ReloadedCollect = launch { job1Reloaded.uiState.collect {} }
+    val job1ReloadedCollect = backgroundScope.launch(testDispatcher) { job1Reloaded.uiState.collect {} }
+    job1Reloaded.uiState.first { it is MessUiState.Ready }
     assertEquals("Bob Device 1 Offline", persistenceA.load(uidBob).filterIsInstance<RenameMemberOp>().single().newName)
 
     // Device 1 reconnects first -> commits at serverTs = 1001.
