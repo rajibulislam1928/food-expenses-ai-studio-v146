@@ -1,6 +1,9 @@
 package com.example.auth
 
 import android.content.Context
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -204,7 +207,7 @@ class PasswordResetUiTest {
   @Test
   fun forgotPassword_failureThenEmailChangeAndScreenReentry_clearsErrorState() {
     var shouldFail = true
-    var showAuth by androidx.compose.runtime.mutableStateOf(true)
+    var showAuth by mutableStateOf(true)
     val throttle = LoginThrottlePreferences(context, clock = { 40_000_000L })
     val sharedVm =
       AuthViewModel(
