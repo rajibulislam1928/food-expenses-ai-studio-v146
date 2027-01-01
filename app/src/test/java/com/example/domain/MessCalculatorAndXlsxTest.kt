@@ -769,7 +769,15 @@ class MessCalculatorAndXlsxTest {
           lunch = 2.0,
           dinner = 1.0,
           guestMeals = 1.0,
-        )
+        ),
+        MealEntry(
+          id = "c1_${today}_m_bob_stable",
+          groupId = "g1",
+          cycleId = "c1",
+          memberId = bob.id,
+          dateEpochDay = today,
+          lunch = 2.0,
+        ),
       )
     val txs =
       listOf(
@@ -792,7 +800,9 @@ class MessCalculatorAndXlsxTest {
     val parsedAlice = parsed.members.first { it.memberId == aliceRenamed.id }
     assertEquals("Alice New Name", parsedAlice.name)
     assertEquals("uid_alice", parsedAlice.linkedUid)
-    assertEquals(aliceRenamed.id, parsed.meals.single().memberId)
+    assertEquals(2, parsed.meals.size)
+    assertTrue(parsed.meals.any { it.memberId == aliceRenamed.id })
+    assertTrue(parsed.meals.any { it.memberId == bob.id })
     assertEquals(aliceRenamed.id, parsed.transactions.single().paidByMemberId)
 
     // Settlement transfers and reminders also resolve by memberId reliably.
